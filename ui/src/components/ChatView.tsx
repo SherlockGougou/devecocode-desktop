@@ -1,4 +1,5 @@
 import {
+  memo,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -14,7 +15,7 @@ import {
 import type { Message, Part } from "../types";
 import { matchMentionFiles, type InlineFileRef } from "../mentions";
 import { copyText } from "../clipboard";
-import { onAppEvent } from "../appEvents";
+import { emitAppEvent, onAppEvent } from "../appEvents";
 import {
   copyItem,
   referenceItem,
@@ -1604,6 +1605,26 @@ export default function ChatView() {
                 ? "在下方输入需求；发送首条消息前仍可切换工作区。"
                 : "在下方选择或新建工作区，然后输入需求。"}
             </p>
+            <div className="welcome-prompts" aria-label="示例任务">
+              {[
+                "审查当前工作区的未提交变更",
+                "解释这个模块的结构和关键流程",
+                "为最近修改的代码生成测试用例",
+              ].map((prompt) => (
+                <button
+                  key={prompt}
+                  type="button"
+                  className="welcome-prompt"
+                  onClick={() =>
+                    emitAppEvent("insert-composer-text", { text: prompt })
+                  }
+                >
+                  <Icon name="spark" size={13} />
+                  <span>{prompt}</span>
+                  <Icon name="chevron-right" size={13} />
+                </button>
+              ))}
+            </div>
           </div>
         )}
 
@@ -1825,22 +1846,7 @@ export default function ChatView() {
   );
 }
 
-export function MessageRow({
-  message,
-  continued,
-  live,
-  steer,
-  directory,
-  editingSeed,
-  editable,
-  editReason,
-  laterCount,
-  compact,
-  metaOverride,
-  onStartEdit,
-  onOpenFile,
-  onOpenAttachment,
-}: {
+type MessageRowProps = {
   message: Message;
   continued: boolean;
   live: boolean;
@@ -1855,7 +1861,57 @@ export function MessageRow({
   onStartEdit: () => void;
   onOpenFile: (path: string) => void;
   onOpenAttachment: (part: Part) => void;
-}) {
+};
+
+function sameMetaOverride(
+  previous: MessageMetaOverride | null | undefined,
+  next: MessageMetaOverride | null | undefined,
+) {
+  if (previous === next) return true;
+  if (!previous || !next) return false;
+  return (
+    previous.text === next.text &&
+    previous.time === next.time &&
+    previous.count === next.count
+  );
+}
+
+/**
+ * 流式输出时只有目标消息对象会变化；历史消息不必随每个 token 重新渲染。
+ * 回调只依赖同一条消息的 id 和稳定的 store action，因此不参与 shallow 比较。
+ */
+function sameMessageRow(previous: MessageRowProps, next: MessageRowProps) {
+  return (
+    previous.message === next.message &&
+    previous.continued === next.continued &&
+    previous.live === next.live &&
+    previous.steer === next.steer &&
+    previous.directory === next.directory &&
+    previous.editingSeed === next.editingSeed &&
+    previous.editable === next.editable &&
+    previous.editReason === next.editReason &&
+    previous.laterCount === next.laterCount &&
+    previous.compact === next.compact &&
+    sameMetaOverride(previous.metaOverride, next.metaOverride)
+  );
+}
+
+function MessageRowView({
+  message,
+  continued,
+  live,
+  steer,
+  directory,
+  editingSeed,
+  editable,
+  editReason,
+  laterCount,
+  compact,
+  metaOverride,
+  onStartEdit,
+  onOpenFile,
+  onOpenAttachment,
+}: MessageRowProps) {
   const menu = useContextMenu();
   if (message.info.role === "user") {
     const text = messageText(message.parts);
@@ -1981,6 +2037,8 @@ export function MessageRow({
     </div>
   );
 }
+
+export const MessageRow = memo(MessageRowView, sameMessageRow);
 
 function MessageMeta({
   text,

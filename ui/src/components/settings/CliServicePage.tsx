@@ -8,6 +8,7 @@ import type {
   ShellInfo,
 } from "../../types";
 import {
+  CollapsibleSection,
   EmptyState,
   Row,
   SelectField,
@@ -99,7 +100,11 @@ export default function CliServicePage({
         <Row label="服务地址" value={runtime?.baseUrl ?? "未就绪"} mono />
       </SettingsSection>
 
-      <SettingsSection title="有效配置" hint="项目配置会覆盖全局配置。">
+      <CollapsibleSection
+        title="有效配置"
+        hint="项目配置会覆盖全局配置。"
+        defaultOpen
+      >
         <Row label="默认模型" value={config?.model ?? "未设置"} mono />
         <Row label="小模型" value={config?.small_model ?? "-"} mono />
         <Row label="默认 Agent" value={config?.default_agent ?? "build"} mono />
@@ -120,9 +125,9 @@ export default function CliServicePage({
             ))}
           </div>
         ) : null}
-      </SettingsSection>
+      </CollapsibleSection>
 
-      <SettingsSection title="配置来源">
+      <CollapsibleSection title="配置来源" hint="文件路径、读取顺序与打开入口。">
         {error && <div className="settings-inline-error">{error}</div>}
         {!paths ? (
           <EmptyState>正在读取 CLI 路径信息…</EmptyState>
@@ -171,9 +176,9 @@ export default function CliServicePage({
             </p>
           </>
         )}
-      </SettingsSection>
+      </CollapsibleSection>
 
-      <SettingsSection title="可用 Shell">
+      <CollapsibleSection title="可用 Shell" hint="当前只读展示可用 Shell。">
         {shells.length === 0 ? (
           <EmptyState>没有读取到 Shell 列表。</EmptyState>
         ) : (
@@ -198,9 +203,12 @@ export default function CliServicePage({
             </p>
           </>
         )}
-      </SettingsSection>
+      </CollapsibleSection>
 
-      <SettingsSection title="本机服务" hint="这些选项属于桌面端启动参数，不写入 deveco 配置。">
+      <CollapsibleSection
+        title="本机服务"
+        hint="这些选项属于桌面端启动参数，不写入 deveco 配置。"
+      >
         <TextField
           label="监听地址"
           hint="默认只监听本机回环地址"
@@ -269,7 +277,7 @@ export default function CliServicePage({
           checked={Boolean(draft.server.secure)}
           onChange={(secure) => onServerChange({ secure })}
         />
-      </SettingsSection>
+      </CollapsibleSection>
     </>
   );
 }

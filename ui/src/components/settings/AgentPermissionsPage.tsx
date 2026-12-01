@@ -7,6 +7,7 @@ import type {
   CommandInfo,
 } from "../../types";
 import {
+  CollapsibleSection,
   EmptyState,
   FormModal,
   JsonFieldEditor,
@@ -439,7 +440,7 @@ export default function AgentPermissionsPage({
         )}
       </SettingsSection>
 
-      <SettingsSection
+      <CollapsibleSection
         title="Command"
         hint="配置型 Command 可编辑；文件/内置 Command 只读。"
         action={
@@ -509,9 +510,9 @@ export default function AgentPermissionsPage({
               </div>
             </div>
           ))}
-      </SettingsSection>
+      </CollapsibleSection>
 
-      <SettingsSection
+      <CollapsibleSection
         title="权限"
         hint="权限规则写入当前作用域；项目规则会覆盖全局规则。"
       >
@@ -598,7 +599,7 @@ export default function AgentPermissionsPage({
         <p className="settings-note">
           权限审批仍在会话内完成；这里只决定 Agent 遇到工具调用时的默认策略。
         </p>
-      </SettingsSection>
+      </CollapsibleSection>
 
       {agentDraft && (
         <FormModal

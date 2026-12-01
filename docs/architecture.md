@@ -74,6 +74,7 @@ graph LR
 | `src/sse.rs` | `text/event-stream` 解析与订阅 |
 | `src/events.rs` | 授权、提问、完成、失败、阶段事件分类，全局事件解包与通知文案 |
 | `src/notify.rs` | 通知策略、前台静音与按会话/请求去抖 |
+| `src/relay.rs` | SSE 界面转发的批量窗口、大小上限与隐藏窗口控制事件过滤 |
 | `src/ipc.rs` | 前端与 CLI/系统之间的命令桥：代理、设置、设备、字体与窗口标题 |
 | `src/terminal.rs` | 底部终端：调用 `/pty` 创建/调整/关闭会话，维持 WebSocket，把输出转成 Tauri 事件 |
 | `src/voice.rs` | 本地语音输入：权限、语言、AVAudioEngine 采集、SFSpeechRecognizer 工作线程与事件 |
@@ -104,6 +105,7 @@ graph LR
 | 底部终端 | `components/TerminalPanel.tsx` |
 | 右栏 | `components/RightPanel.tsx`、`components/ChangesPanel.tsx`、`components/FilesPanel.tsx`、`components/DiffView.tsx`、`components/FilePreview.tsx`、`components/TasksPanel.tsx`、`components/DevicePanel.tsx` |
 | 概览与设置 | `components/TaskOverview.tsx`、`components/Settings.tsx`、`components/settings/*` |
+| 账号与模型设置 | `components/settings/AccountOverview.tsx`、`ModelVisibilityDialog.tsx`、`ProviderSection.tsx`、`UsageSection.tsx`、`accountModels.ts` |
 | 应用内更新 | `update.ts`、`components/UpdateBanner.tsx`、`components/settings/AboutPage.tsx` |
 | 交互基础 | `contextMenu.tsx`、`components/Shortcuts.tsx`、`components/Icon.tsx` |
 | 纯逻辑工具 | `attachments.ts`、`changes.ts`、`diff.ts`、`fileTree.ts`、`clipboard.ts`、`filePreview.ts`、`mentions.ts`、`messageStats.ts`、`models.ts`、`paths.ts`、`questions.ts`、`tasks.ts`、`theme.ts`、`uiPrefs.ts`、`voice.ts` |
@@ -124,7 +126,9 @@ graph LR
    Finder 启动时的 `/`，否则 CLI 会把整个根目录当作默认工作区并建立文件监听。
 4. `server.rs` 解析 stdout 的 `deveco server listening on http://...`，轮询
    `/api/health`，成功后把 `base_url` 和可选口令写入 IPC 状态。
-5. 主进程订阅 `/global/event`，把事件通过 `deveco://sse` 转发给前端，同时做通知分类。
+5. 主进程订阅 `/global/event`，逐事件做通知分类；界面增量按约 50ms 合并为
+   `deveco://sse-batch` 后转发。窗口隐藏或最小化时只保留控制事件，恢复可见后发送
+   `deveco://sse-resync`，由前端重新读取权威快照。
 6. 前端通过 `server_request` 读取工作区、会话、消息、文件、diff、待办与设备状态。
 7. 底部终端由 `terminal.rs` 调用 `/pty` 创建会话，用一次性 ticket 建立 WebSocket；
    输出经 `deveco://terminal` 事件交给 xterm，前端按键再由 Rust 写回同一条连接。
@@ -138,6 +142,20 @@ graph LR
 `/session/status` 与消息快照校准执行态。空闲会话里残留的 `running`/`pending` 工具和未结束的
 `reasoning` 只在展示层标记为 `interrupted`，不回写 CLI 存储；外部 CLI 客户端仍可能看到原始
 `running` 记录。
+
+### SSE 批量转发
+
+流式 token 不能逐事件跨 IPC。Rust 侧以 50ms 为窗口合并 UI 事件；单批最多 256 条或
+512KB，超出部分留到下一批，顺序不变。`message.*`、`todo.updated`、文件监听等高频增量在
+窗口隐藏/最小化时丢弃，并记录一次待同步；原生窗口可见性与 WebView 的 Page Visibility
+任一显示隐藏都按后台处理，覆盖托盘隐藏、最小化、Cmd+H 和锁屏。
+`session.idle`、`session.error`、权限、提问、会话状态和 `btw.*` 始终转发，保证后台排队
+投递和未读状态不中断。
+
+检测到隐藏期间确实丢弃过普通增量时，下一次可见后前端会收到 `deveco://sse-resync`，
+再调用现有恢复流程；没有缺口时不重复拉取长会话。会话、消息、权限和状态快照都会与
+请求期间到达的实时增量合并，不能用旧快照直接覆盖；消息还保留事件流观测到的工具输出
+结束时间。通知分类、菜单栏计数和系统通知仍逐事件处理，不依赖 WebView。
 
 ### 排队与引导
 

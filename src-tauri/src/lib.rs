@@ -16,6 +16,7 @@ pub mod git;
 pub mod http;
 pub mod notify;
 pub mod preview;
+pub mod relay;
 pub mod server;
 pub mod sse;
 pub mod supervise;

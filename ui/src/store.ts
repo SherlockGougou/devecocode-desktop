@@ -50,6 +50,8 @@ import type {
   VcsFileStatus,
 } from "./types";
 import { isSubagentSession, rootSessions } from "./sessionTree";
+import { mergeSessionSnapshot } from "./sessionSnapshot";
+import { mergeSessionStatusSnapshot } from "./sessionStatusSnapshot";
 import { newMessageID } from "./ids";
 import {
   buildSubagentTasks,
@@ -58,7 +60,9 @@ import {
   normalizeTodos,
 } from "./tasks";
 import {
+  defaultHiddenModelKeys,
   highestModelVariant,
+  hasHiddenModelsPreference,
   isModelAvailable,
   modelKey,
   readHiddenModels,
@@ -82,6 +86,10 @@ import {
   normalizeQuestionRequest,
   type QuestionChange,
 } from "./questions";
+import {
+  mergePermissionChanges,
+  type PermissionChange,
+} from "./permissionSnapshot";
 
 export type RightTab = "changes" | "files" | "device" | "tasks";
 export type ChangeSource = "workspace" | "session";
@@ -151,6 +159,11 @@ const BTW_TIMEOUT_MS = 90_000;
 let noticeTimer: ReturnType<typeof setTimeout> | null = null;
 let previewRequest = 0;
 let sessionOpenRequest = 0;
+let reconnectRefreshInFlight: Promise<void> | null = null;
+let reconnectRefreshAgain = false;
+let sseBatchDepth = 0;
+let permissionChangeSequence = 0;
+const permissionChanges: PermissionChange[] = [];
 const sessionCache = new SessionCache();
 
 function rememberCurrentSession(state: AppState): void {
@@ -800,6 +813,34 @@ function mergeQuestionSnapshot(
   return mergeQuestionChanges(snapshot, questionChanges, since);
 }
 
+function notePermissionUpsert(request: PermissionRequest): void {
+  permissionChangeSequence += 1;
+  permissionChanges.push({
+    sequence: permissionChangeSequence,
+    kind: "upsert",
+    request,
+  });
+}
+
+function notePermissionRemove(id: string): number {
+  if (!id) return 0;
+  permissionChangeSequence += 1;
+  permissionChanges.push({
+    sequence: permissionChangeSequence,
+    kind: "remove",
+    id,
+  });
+  return permissionChangeSequence;
+}
+
+/** 与问题快照同一口径：授权接口较慢时，请求期间的新增/回复不能丢。 */
+function mergePermissionSnapshot(
+  snapshot: PermissionRequest[],
+  since: number,
+): PermissionRequest[] {
+  return mergePermissionChanges(snapshot, permissionChanges, since);
+}
+
 /** 权限写入在途时，后续 prompt 必须等它完成，避免用旧规则启动新一轮。 */
 let permissionPatch: Promise<PermissionPatchResult> = Promise.resolve("ok");
 let permissionPatchToken = 0;
@@ -1178,10 +1219,13 @@ export interface AppState {
   rejectQuestion(id: string): Promise<boolean>;
   /** 停止当前生成，并关闭仍挂起的 question 请求。 */
   stopQuestion(id: string): Promise<void>;
+  /** Rust 侧按固定时间窗合并后的 SSE 批次。 */
+  onSseBatch(raws: string[]): void;
   onSse(raw: string): void;
   onBackend(phase: BackendPhase): void;
   retryBackend(): Promise<void>;
   refreshAfterReconnect(): Promise<void>;
+  refreshAfterReconnectOnce(): Promise<void>;
   toggleRight(): void;
   toggleTerminal(): void;
   toggleOverview(): void;
@@ -1545,7 +1589,12 @@ export const useApp = create<AppState>()((set, get) => ({
     }
     try {
       const previousSessions = get().sessions[directory] ?? [];
-      const sessions = rootSessions(await api.sessions(directory, timeout));
+      const fetched = rootSessions(await api.sessions(directory, timeout));
+      const sessions = mergeSessionSnapshot(
+        fetched,
+        previousSessions,
+        get().sessions[directory] ?? [],
+      );
       sessions.sort((a, b) => (b.time?.updated ?? 0) - (a.time?.updated ?? 0));
       const unreadSessions = withoutUnread(
         get().unreadSessions,
@@ -1564,12 +1613,23 @@ export const useApp = create<AppState>()((set, get) => ({
       void get().refreshBusySessions(directory);
       stopPermissionWatch();
       const questionMarker = questionChangeSequence;
+      const permissionMarker = permissionChangeSequence;
       const [permissions, questions] = await Promise.all([
-        api.permissions(directory, timeout).catch(() => []),
+        api.permissions(directory, timeout).catch((error) => {
+          console.warn("读取授权请求失败", error);
+          return null;
+        }),
         api.questions(directory, timeout).catch(() => null),
       ]);
       set({
-        permissions,
+        ...(permissions
+          ? {
+              permissions: mergePermissionSnapshot(
+                permissions,
+                permissionMarker,
+              ),
+            }
+          : {}),
         ...(questions
           ? { questions: mergeQuestionSnapshot(questions, questionMarker) }
           : {}),
@@ -2333,8 +2393,13 @@ export const useApp = create<AppState>()((set, get) => ({
         });
       }
       if (!sameSession()) return;
+      const permissionMarker = permissionChangeSequence;
       const permissions = await api.permissions(directory).catch(() => null);
-      if (permissions && sameSession()) set({ permissions });
+      if (permissions && sameSession()) {
+        set({
+          permissions: mergePermissionSnapshot(permissions, permissionMarker),
+        });
+      }
       if (!sameSession()) return;
       void get().refreshTasks();
       if (get().rightOpen) void refreshPanel(get, set);
@@ -3184,10 +3249,28 @@ export const useApp = create<AppState>()((set, get) => ({
   async replyPermission(id, reply) {
     const { directory } = get();
     if (!directory) return;
+    const request = get().permissions.find((item) => item.id === id);
+    const removedAt = notePermissionRemove(id);
     set({ permissions: get().permissions.filter((p) => p.id !== id) });
     try {
-      await api.replyPermission(directory, id, reply);
+      const accepted = await api.replyPermission(directory, id, reply);
+      if (!accepted) throw new Error("服务端未接受授权回复");
     } catch (error) {
+      const changedSince = permissionChanges.some(
+        (change) =>
+          change.sequence > removedAt &&
+          (change.kind === "remove"
+            ? change.id === id
+            : change.request.id === id),
+      );
+      if (
+        request &&
+        !changedSince &&
+        !get().permissions.some((item) => item.id === id)
+      ) {
+        notePermissionUpsert(request);
+        set({ permissions: [...get().permissions, request] });
+      }
       set({ error: `授权回复失败：${String(error)}` });
     }
   },
@@ -3424,12 +3507,41 @@ export const useApp = create<AppState>()((set, get) => ({
   },
 
   async refreshAfterReconnect() {
+    if (reconnectRefreshInFlight) {
+      reconnectRefreshAgain = true;
+      return reconnectRefreshInFlight;
+    }
+    const task = Promise.resolve().then(async () => {
+      try {
+        do {
+          reconnectRefreshAgain = false;
+          await get().refreshAfterReconnectOnce();
+        } while (reconnectRefreshAgain);
+      } catch (error) {
+        console.warn("恢复会话快照失败", error);
+      } finally {
+        reconnectRefreshInFlight = null;
+      }
+    });
+    reconnectRefreshInFlight = task;
+    await task;
+  },
+
+  async refreshAfterReconnectOnce() {
     const { directory, sessionID } = get();
     if (!directory) return;
+    const baselineMessages = get().messages;
+    const baselineStreaming = get().streaming;
+    const baselineStatuses = get().sessionStatuses;
     try {
       const previousSessions = get().sessions[directory] ?? [];
-      const sessions = rootSessions(await api.sessions(directory));
+      const fetched = rootSessions(await api.sessions(directory));
       if (get().directory !== directory) return;
+      const sessions = mergeSessionSnapshot(
+        fetched,
+        previousSessions,
+        get().sessions[directory] ?? [],
+      );
       sessions.sort((a, b) => (b.time?.updated ?? 0) - (a.time?.updated ?? 0));
       const unreadSessions = withoutUnread(
         get().unreadSessions,
@@ -3441,18 +3553,43 @@ export const useApp = create<AppState>()((set, get) => ({
       set({ sessions: { ...get().sessions, [directory]: sessions }, unreadSessions });
       if (sessionID) {
         const questionMarker = questionChangeSequence;
+        const permissionMarker = permissionChangeSequence;
         const [messages, permissions, questions, statuses] = await Promise.all([
           api.messages(directory, sessionID),
-          api.permissions(directory).catch(() => []),
+          api.permissions(directory).catch((error) => {
+            console.warn("恢复可见时读取授权请求失败", error);
+            return null;
+          }),
           api.questions(directory).catch(() => null),
           api.sessionStatus(directory).catch(() => null),
         ]);
-        if (get().directory !== directory || get().sessionID !== sessionID) return;
+        if (
+          get().directory !== directory ||
+          get().sessionID !== sessionID
+        ) {
+          return;
+        }
+        const statusSnapshot = statuses
+          ? mergeSessionStatusSnapshot(
+              statuses,
+              baselineStatuses,
+              get().sessionStatuses,
+            )
+          : null;
         // 重连期间会丢失 status/idle 事件；用快照重新确认当前会话是否仍在运行。
-        const active = statuses
-          ? isBusyStatus(statuses[sessionID])
-          : get().streaming || get().busySessions[sessionID] === true;
+        const active =
+          get().streaming !== baselineStreaming
+            ? get().streaming
+            : statusSnapshot
+              ? isBusyStatus(statusSnapshot[sessionID])
+              : get().streaming || get().busySessions[sessionID] === true;
         const editing = get().editing;
+        // 可见性恢复时事件流仍在运行，快照请求期间到达的增量不能丢。
+        const reconciled = reconcileSessionMessages(
+          messages,
+          baselineMessages,
+          get().messages,
+        );
         const editingSnapshot =
           editing?.sessionID === sessionID
             ? mergeMessages(
@@ -3466,24 +3603,35 @@ export const useApp = create<AppState>()((set, get) => ({
           !messages.some((message) => message.info.id === editing.messageID);
         set({
           messages:
-            editingSnapshot ?? markInterruptedMessages(messages, active),
-          permissions,
+            editingSnapshot ?? markInterruptedMessages(reconciled, active),
+          ...(permissions
+            ? {
+                permissions: mergePermissionSnapshot(
+                  permissions,
+                  permissionMarker,
+                ),
+              }
+            : {}),
           ...(questions
             ? { questions: mergeQuestionSnapshot(questions, questionMarker) }
             : {}),
           streaming: active,
           ...(targetGone ? { editing: null, editPhase: "idle" as MessageEditPhase } : {}),
-          ...(statuses
+          ...(statusSnapshot
             ? {
-                sessionStatuses: statuses,
-                busySessions: mergeBusySessions(get().busySessions, sessions, statuses),
+                sessionStatuses: statusSnapshot,
+                busySessions: mergeBusySessions(
+                  get().busySessions,
+                  sessions,
+                  statusSnapshot,
+                ),
               }
             : {}),
         });
         if (targetGone) {
           get().showNotice("正在编辑的消息已不存在，编辑已取消");
         }
-        if (!statuses) void get().refreshBusySessions(directory);
+        if (!statusSnapshot) void get().refreshBusySessions(directory);
         if (get().rightOpen) void refreshPanel(get, set);
         void get().refreshTasks();
         if (get().overviewOpen) void get().refreshOverview();
@@ -3498,8 +3646,27 @@ export const useApp = create<AppState>()((set, get) => ({
     }
   },
 
+  onSseBatch(raws) {
+    if (raws.length === 0) return;
+    sseBatchDepth += 1;
+    try {
+      for (const raw of raws) {
+        try {
+          get().onSse(raw);
+        } catch (error) {
+          // 单个异常事件不能截断同批后续的控制事件（例如 session.idle）。
+          console.error("处理 SSE 事件失败", error);
+        }
+      }
+    } finally {
+      sseBatchDepth -= 1;
+      // 计数没有界面消费者，整批只提交一次，避免额外唤醒订阅者。
+      set({ sseCount: get().sseCount + raws.length });
+    }
+  },
+
   onSse(raw) {
-    set({ sseCount: get().sseCount + 1 });
+    if (sseBatchDepth === 0) set({ sseCount: get().sseCount + 1 });
     if (raw === "[DONE]") {
       set({ sseOk: false });
       return;
@@ -4017,6 +4184,7 @@ export const useApp = create<AppState>()((set, get) => ({
           patterns: props.patterns ?? props.resources ?? [],
           metadata: props.metadata,
         };
+        notePermissionUpsert(request);
         if (!get().permissions.some((p) => p.id === request.id)) {
           set({ permissions: [...get().permissions, request] });
         }
@@ -4072,6 +4240,9 @@ export const useApp = create<AppState>()((set, get) => ({
         break;
       case "permission.replied":
       case "permission.v2.replied":
+        notePermissionRemove(
+          typeof props.requestID === "string" ? props.requestID : "",
+        );
         set({ permissions: get().permissions.filter((p) => p.id !== props.requestID) });
         break;
       default:
@@ -4570,9 +4741,22 @@ export const useApp = create<AppState>()((set, get) => ({
     if (!force && get().models.length > 0) return;
     set({ modelsLoading: true, modelsError: null });
     try {
-      const result = await api.models();
+      const result = await api.models(get().directory ?? undefined);
+      const models = (result.data ?? []).filter(isModelAvailable);
+      const hasPreference = hasHiddenModelsPreference();
+      // 空数组代表用户主动全开；只有从未保存过偏好时才应用默认隐藏。
+      const hiddenModels = hasPreference
+        ? get().hiddenModels
+        : [
+            ...new Set([
+              ...get().hiddenModels,
+              ...defaultHiddenModelKeys(models),
+            ]),
+          ];
+      if (!hasPreference) writeHiddenModels(hiddenModels);
       set({
-        models: (result.data ?? []).filter(isModelAvailable),
+        models,
+        hiddenModels,
         modelsLoading: false,
       });
     } catch (error) {

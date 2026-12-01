@@ -2,6 +2,7 @@ import type { AppConfig, Attachment } from "./types";
 
 type AppEventMap = {
   "reference-file": { directory: string; path: string };
+  "insert-composer-text": { text: string; focus?: boolean };
   "settings-save": undefined;
   "settings-saved": AppConfig;
   "attach-device-screenshot": Attachment;

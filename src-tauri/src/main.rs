@@ -10,11 +10,13 @@ use deveco_desktop::{
     config::Config,
     events::{classify, render, Notice},
     notify::{should_notify, Debouncer, DEBOUNCE_WINDOW},
+    relay::{SseBatchBuffer, SSE_BATCH_INTERVAL},
     server,
     sse::{self, SseEvent},
     supervise::{self, Phase, Supervisor},
 };
 use serde::Serialize;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
@@ -49,6 +51,7 @@ fn main() {
         .manage(ipc::DeviceAwakeState::default())
         .manage(terminal::TerminalManager::default())
         .manage(voice::VoiceState::default())
+        .manage(UiVisibility::default())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
@@ -59,6 +62,7 @@ fn main() {
         // 记住窗口大小/位置，下次启动恢复
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .invoke_handler(tauri::generate_handler![
+            set_ui_visibility,
             ipc::server_request,
             ipc::cli_config_read,
             ipc::cli_config_sources,
@@ -135,7 +139,10 @@ fn main() {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 confirm_quit(window.app_handle());
-            } else if let tauri::WindowEvent::Focused(_) = event {
+            } else if let tauri::WindowEvent::Focused(focused) = event {
+                if *focused {
+                    restore_ui_visibility(window.app_handle());
+                }
                 // 非常驻模式跟随窗口的真实可见状态：隐藏 / 最小化时显示入口，
                 // 重新出现在前台后收起。仅失焦但窗口仍可见时不应误显示。
                 menubar::sync_tray_visibility(window.app_handle());
@@ -418,15 +425,25 @@ async fn stream_until_down(
         let started = Instant::now();
         let inner_app = app.clone();
         let inner_project = project.to_string();
+        let (relay_buffer, relay_task) = spawn_sse_forwarder(app.clone());
+        let callback_buffer = Arc::clone(&relay_buffer);
         let result = tokio::select! {
             result = sse::stream_once(url, auth, |event| {
-                handle_event(&inner_app, &inner_project, &mut debouncer, &event);
+                handle_event(
+                    &inner_app,
+                    &inner_project,
+                    &mut debouncer,
+                    &event,
+                    &callback_buffer,
+                );
             }) => result,
             _ = ctl.restart.notified() => {
                 log::info!("用户要求重启本地服务，结束当前事件流");
+                stop_sse_forwarder(app, relay_buffer, relay_task).await;
                 return StreamOutcome::Restart;
             }
         };
+        stop_sse_forwarder(app, relay_buffer, relay_task).await;
 
         // 连接活得够久说明刚才只是短暂抖动，重新计数，避免退避越拖越长
         if started.elapsed() > Duration::from_secs(30) {
@@ -480,7 +497,102 @@ async fn stream_until_down(
     }
 }
 
-fn handle_event(app: &AppHandle, project: &str, debouncer: &mut Debouncer, event: &SseEvent) {
+/// 把 SSE 高频增量合并成低频 IPC；轮询窗口可见性，隐藏时只保留控制事件。
+fn spawn_sse_forwarder(
+    app: AppHandle,
+) -> (
+    Arc<Mutex<SseBatchBuffer>>,
+    tauri::async_runtime::JoinHandle<()>,
+) {
+    let buffer = Arc::new(Mutex::new(SseBatchBuffer::default()));
+    let sink = Arc::clone(&buffer);
+    let task = tauri::async_runtime::spawn(async move {
+        let mut tick = tokio::time::interval(SSE_BATCH_INTERVAL);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            flush_sse_buffer(&app, &sink, main_window_visible(&app));
+        }
+    });
+    (buffer, task)
+}
+
+fn flush_sse_buffer(app: &AppHandle, sink: &Arc<Mutex<SseBatchBuffer>>, visible: bool) {
+    let batch = {
+        let Ok(mut buffer) = sink.lock() else {
+            log::warn!("SSE 转发缓冲锁中毒，停止当前批次");
+            return;
+        };
+        buffer.drain(visible)
+    };
+    if batch.resync && app.emit("deveco://sse-resync", true).is_err() {
+        mark_sse_resync(sink);
+    }
+    if !batch.events.is_empty() {
+        if let Err(err) = app.emit("deveco://sse-batch", batch.events) {
+            log::warn!("SSE 批量转发失败：{err}");
+            mark_sse_resync(sink);
+        }
+    }
+}
+
+fn mark_sse_resync(sink: &Arc<Mutex<SseBatchBuffer>>) {
+    if let Ok(mut buffer) = sink.lock() {
+        buffer.request_resync();
+    }
+}
+
+async fn stop_sse_forwarder(
+    app: &AppHandle,
+    buffer: Arc<Mutex<SseBatchBuffer>>,
+    task: tauri::async_runtime::JoinHandle<()>,
+) {
+    // 先停止生产/转发任务并等它退出，再做最终 drain；否则旧任务可能在最终批次
+    // 之后又发出自己的批次，造成顺序倒置。
+    task.abort();
+    let _ = task.await;
+
+    // 流断开前最后不到一个时间窗的事件也要派发，尤其是 session.idle 和授权请求。
+    flush_sse_buffer(app, &buffer, main_window_visible(app));
+    while buffer
+        .lock()
+        .map(|buffer| buffer.has_pending())
+        .unwrap_or(false)
+    {
+        flush_sse_buffer(app, &buffer, main_window_visible(app));
+    }
+    if buffer
+        .lock()
+        .map(|buffer| buffer.needs_resync())
+        .unwrap_or(false)
+    {
+        let _ = app.emit("deveco://sse-resync", true);
+    }
+}
+
+/// 只判断“窗口是否被隐藏或最小化”，不能用焦点判断：Cmd+Tab 后窗口仍可见，
+/// 双屏或分屏用户应继续看到实时内容。
+fn main_window_visible(app: &AppHandle) -> bool {
+    let ui_visible = app
+        .try_state::<UiVisibility>()
+        .map(|state| state.visible())
+        .unwrap_or(true);
+    app.get_webview_window("main")
+        .map(|window| {
+            ui_visible
+                && window.is_visible().unwrap_or(true)
+                && !window.is_minimized().unwrap_or(false)
+        })
+        .unwrap_or(ui_visible)
+}
+
+fn handle_event(
+    app: &AppHandle,
+    project: &str,
+    debouncer: &mut Debouncer,
+    event: &SseEvent,
+    relay_buffer: &Arc<Mutex<SseBatchBuffer>>,
+) {
     // 每次事件读一遍配置：设置页改通知开关后立即生效，无需重启
     let policy = app
         .state::<ipc::SettingsState>()
@@ -492,15 +604,14 @@ fn handle_event(app: &AppHandle, project: &str, debouncer: &mut Debouncer, event
     // 前端与通知逻辑只关心 payload；directory 用来给通知补项目名。
     let (directory, payload) = deveco_desktop::events::unwrap_global(&event.data);
 
-    static FORWARDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let seq = FORWARDED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    match app.emit("deveco://sse", payload.clone()) {
-        Ok(()) => {
-            if seq % 50 == 0 {
-                log::info!("SSE 转发 #{seq}");
-            }
-        }
-        Err(err) => log::warn!("SSE 转发失败：{err}"),
+    static RECEIVED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = RECEIVED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    match relay_buffer.lock() {
+        Ok(mut buffer) => buffer.push(payload.clone()),
+        Err(_) => log::warn!("SSE 转发缓冲锁中毒，丢弃事件 #{seq}"),
+    }
+    if seq % 500 == 0 {
+        log::info!("SSE 已接收 #{seq}");
     }
 
     let scoped = SseEvent {
@@ -575,7 +686,44 @@ fn focus_main(app: &AppHandle) {
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
+    restore_ui_visibility(app);
     menubar::sync_tray_visibility(app);
+}
+
+/// WebView 的 Page Visibility 作为原生窗口状态的补充，覆盖 Cmd+H 等
+/// `is_visible()` 未必立即变化的路径。
+struct UiVisibility(std::sync::atomic::AtomicBool);
+
+impl Default for UiVisibility {
+    fn default() -> Self {
+        Self(std::sync::atomic::AtomicBool::new(true))
+    }
+}
+
+impl UiVisibility {
+    fn visible(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn set(&self, visible: bool) {
+        self.0.store(visible, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// 原生窗口已经回到前台时，无论 WebView 回报是否丢失都恢复转发。
+    fn restore(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[tauri::command]
+fn set_ui_visibility(visible: bool, state: tauri::State<'_, UiVisibility>) {
+    state.set(visible);
+}
+
+fn restore_ui_visibility(app: &AppHandle) {
+    if let Some(state) = app.try_state::<UiVisibility>() {
+        state.restore();
+    }
 }
 
 /// 日志同时写入 `~/Library/Logs/DevEco Code Desktop/app.log`。

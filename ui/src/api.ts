@@ -50,6 +50,7 @@ import type {
   VcsInfo,
 } from "./types";
 import { productAgreementAcceptancePayload } from "./productAgreement";
+import { mergeModelInfos, modelsFromProviders } from "./models";
 
 type Query = Record<string, string | number | boolean | undefined>;
 
@@ -317,7 +318,22 @@ export const api = {
     request<string[]>("GET", "/find/file", { directory, query, limit: 20 }),
   listFiles: (directory: string, path: string) =>
     request<FileNode[]>("GET", "/file", { directory, path }),
-  models: () => request<{ data: ModelInfo[] }>("GET", "/api/model"),
+  models: async (directory?: string) => {
+    const [modelResult, providerResult] = await Promise.allSettled([
+      request<{ data: ModelInfo[] }>("GET", "/api/model"),
+      request<RawProviderResponse>("GET", "/config/providers", { directory }),
+    ]);
+    if (modelResult.status === "rejected" && providerResult.status === "rejected") {
+      throw modelResult.reason;
+    }
+    const providerModels =
+      providerResult.status === "fulfilled"
+        ? modelsFromProviders(providerResult.value.providers ?? [])
+        : [];
+    const apiModels =
+      modelResult.status === "fulfilled" ? modelResult.value.data ?? [] : [];
+    return { data: mergeModelInfos(providerModels, apiModels) };
+  },
   agents: (directory: string) => request<AgentInfo[]>("GET", "/agent", { directory }),
   commands: (directory: string) => request<CommandInfo[]>("GET", "/command", { directory }),
   mcp: (directory: string) =>
@@ -346,6 +362,8 @@ export const api = {
     invoke<void>("voice_open_privacy_settings", { kind }),
   syncTrayContext: (context: TrayContext) =>
     invoke<void>("sync_tray_context", { context }),
+  setUiVisibility: (visible: boolean) =>
+    invoke<void>("set_ui_visibility", { visible }),
   saveSettings: (config: AppConfig) =>
     invoke<{ ok: boolean; restartRequired: boolean; config: AppConfig }>("save_settings", { config }),
   cliConfigRead: (

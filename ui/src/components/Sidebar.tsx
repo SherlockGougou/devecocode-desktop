@@ -40,6 +40,11 @@ function timeAgo(ms?: number) {
   return new Date(ms).toLocaleDateString();
 }
 
+function fullTime(ms?: number) {
+  if (!ms) return "";
+  return new Date(ms).toLocaleString("zh-Hans", { hour12: false });
+}
+
 /** 单条会话：默认只有标题与相对时间，重命名/归档/删除只在悬停或聚焦时出现 */
 function ChatRow({
   session,
@@ -78,7 +83,9 @@ function ChatRow({
 
   return (
     <div
-      className={`chat-row ${active ? "active" : ""} ${archived ? "archived" : ""}`}
+      className={`chat-row ${active ? "active" : ""} ${archived ? "archived" : ""} ${
+        attention ? `attention-${attention}` : ""
+      }`}
       onContextMenu={(event) =>
         menu.open(
           event,
@@ -169,7 +176,9 @@ function ChatRow({
             )
           )}
           <span className="chat-title">{title}</span>
-          <span className="chat-time">{timeAgo(session.time?.updated)}</span>
+          <span className="chat-time" title={fullTime(session.time?.updated)}>
+            {timeAgo(session.time?.updated)}
+          </span>
         </button>
       )}
       {confirming ? (
@@ -582,6 +591,17 @@ export default function Sidebar() {
     const isOpen = expanded[dir] ?? false;
     const loaded = loadedDirs[dir] ?? false;
     const list = orderedSessions[dir] ?? [];
+    const activeCount = list.filter(
+      (session) => !(session.time?.archived ?? false),
+    ).length;
+    const waitingCount = list.filter((session) => {
+      const id = session.id;
+      return (
+        sessionAttention(id) !== null ||
+        isRunning(id) ||
+        (unreadSessions[id] ?? false)
+      );
+    }).length;
     const step = sessionPreview === "all" ? 0 : sessionPreview;
     const limit =
       sessionPreview === "all"
@@ -600,7 +620,7 @@ export default function Sidebar() {
     return (
       <div className="ws" key={dir}>
         <div
-          className={`ws-row ${dragClass}`}
+          className={`ws-row ${dragClass} ${isCurrent ? "current" : ""} ${isOpen ? "open" : ""}`}
           data-workspace={dir}
           onMouseDown={(event) => beginDrag(event, dir)}
           onContextMenu={(event) => workspaceMenu(event, dir, true)}
@@ -622,6 +642,17 @@ export default function Sidebar() {
               <Icon name="folder" size={19} strokeWidth={1.9} />
             </span>
             <span className="ws-name">{basename(dir)}</span>
+            {waitingCount > 0 && (
+              <span className="ws-badge" title={`${waitingCount} 个会话等待处理`}>
+                {waitingCount}
+              </span>
+            )}
+            <span className="ws-count" title={`${activeCount} 个会话`}>
+              {activeCount}
+            </span>
+            <span className="ws-chevron" aria-hidden>
+              <Icon name={isOpen ? "chevron-down" : "chevron-right"} size={14} />
+            </span>
           </div>
           {removing === dir ? (
             <span className="ws-confirm">
@@ -664,7 +695,9 @@ export default function Sidebar() {
         {isOpen && (
           <div className="ws-sessions">
             {!loaded && <div className="empty-line">加载中…</div>}
-            {loaded && list.length === 0 && <div className="empty-line">还没有会话</div>}
+            {loaded && list.length === 0 && (
+              <div className="empty-line quiet">还没有会话，点击 + 开始一个</div>
+            )}
             {shown.map((session) => (
               <ChatRow
                 key={session.id}
@@ -763,7 +796,12 @@ export default function Sidebar() {
     >
       <div className="ws-header">
         <span className="ws-title">
-          {keyword ? (searching ? "搜索中…" : "搜索结果") : "工作区"}
+          <span className="ws-title-icon" aria-hidden>
+            <Icon name="workspace" size={16} />
+          </span>
+          <span className="ws-title-text">
+            {keyword ? (searching ? "搜索中…" : "搜索结果") : "工作区"}
+          </span>
         </span>
         <div className="ws-actions">
           <button
@@ -902,7 +940,11 @@ export default function Sidebar() {
         )}
         {!keyword && visible.length === 0 && (
           <div className="workspace-empty">
-            <div className="empty-line">还没有工作区</div>
+            <div className="ws-empty-icon" aria-hidden>
+              <Icon name="folder" size={24} />
+            </div>
+            <div className="empty-title">还没有工作区</div>
+            <div className="empty-line quiet">选择一个文件夹，开始新的会话</div>
             <button className="ghost-btn" onClick={() => void pickWorkspaceFolder()}>
               <Icon name="folder" size={14} />
               选择文件夹…
@@ -919,7 +961,7 @@ export default function Sidebar() {
           title={cliTitle}
         >
           <span className="dot" />
-          <span className="footer-text">本机 CLI</span>
+          <span className="footer-text">CLI</span>
           <span className="footer-sep">·</span>
           <span className="footer-state">{cliState}</span>
         </span>

@@ -50,6 +50,11 @@ paths.
   new desktop release to upgrade its CLI.
 - **macOS first.** The current implementation covers windows, the menu bar, notifications,
   Quick Look, HDC screenshots, and a custom titlebar drag region.
+- **Focused visual hierarchy.** Cool gray surfaces and a single blue accent identify the
+  active workspace, selected session, active panel, and primary action. Narrow windows
+  hide secondary status metrics while preserving full details in tooltips.
+- **Guided empty state.** New sessions show example prompts that fill the composer for
+  editing before sending.
 
 ## Features
 
@@ -85,7 +90,9 @@ paths.
 - **Status bar:** turns, total tokens, cache hits, context usage, and output speed (TPS).
   Hover for uncached input, output, reasoning, and cache details.
 - **Composer:** model, agent, reasoning effort, slash commands, `@` file references, file
-  attachments, pasted screenshots, and a queue/steer tray while a turn is running.
+  attachments, pasted screenshots, and a queue/steer tray while a turn is running. The
+  model menu and settings selects include built-in account models; `opencode` models are
+  hidden by default on first use and can be re-enabled in settings.
 - **Right panel:** workspace/session diff sources, directory grouping, a unified diff
   viewer, a lazy file tree, file search, system preview, task details, and HarmonyOS
   device screenshots.
@@ -106,7 +113,9 @@ paths.
 - **macOS integration:** menu bar residency, native menus, notifications, window state
   restoration, and a global context menu.
 - **Reliability:** live backend supervision, crash recovery, process-group cleanup, proxy
-  health checks, and `/global/event` subscriptions.
+  health checks, and `/global/event` subscriptions. High-frequency UI events are batched,
+  ordinary increments pause while the window is hidden, and snapshots are re-read only
+  when a gap actually occurred.
 
 See [Features](docs/features.md) (Chinese) for details.
 
@@ -206,7 +215,7 @@ Read [Development](docs/development.md) (Chinese) before publishing or opening a
 - `.github/workflows/dependabot-automerge.yml` enables squash auto-merge for patch/minor
   updates after the 7 required checks pass. Major and unknown update types stay manual.
 - `.github/workflows/release-check.yml` manually validates version consistency, bilingual
-  release notes, and placeholders. `npm run release:prepare -- 0.3.0` updates all four
+  release notes, and placeholders. `npm run release:prepare -- 0.3.1` updates all four
   version files.
 - `.github/workflows/release.yml` builds Apple Silicon and Intel DMGs plus the Offline
   build on a `v*` tag or manual run. Publishing is draft-first: the Standard build, Offline

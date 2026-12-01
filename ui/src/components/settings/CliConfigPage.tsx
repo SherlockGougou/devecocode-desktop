@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../../api";
 import {
   asArray,
@@ -14,8 +14,11 @@ import type {
   CliConfigSources,
   ShellInfo,
 } from "../../types";
+import { useApp } from "../../store";
+import { buildCliModelOptions } from "./accountModels";
 import type { CliConfigEditor } from "./useCliConfigEditor";
 import {
+  CollapsibleSection,
   EmptyState,
   JsonFieldEditor,
   Row,
@@ -48,6 +51,10 @@ export default function CliConfigPage({
   const [backupLoading, setBackupLoading] = useState(false);
   const [backupError, setBackupError] = useState<string | null>(null);
   const [rawNotice, setRawNotice] = useState<string | null>(null);
+  const models = useApp((state) => state.models);
+  const hiddenModels = useApp((state) => state.hiddenModels);
+  const loadModels = useApp((state) => state.loadModels);
+  const hiddenModelKeys = useMemo(() => new Set(hiddenModels), [hiddenModels]);
   const value = editor.value;
   const scope = editor.snapshot?.scope ?? "global";
   const directory = scope === "project" ? sources?.worktree ?? null : null;
@@ -103,6 +110,10 @@ export default function CliConfigPage({
     void loadBackups();
   }, [loadBackups]);
 
+  useEffect(() => {
+    void loadModels();
+  }, [loadModels]);
+
   const restore = async (name: string) => {
     if (
       editor.dirty &&
@@ -136,7 +147,7 @@ export default function CliConfigPage({
   return (
     <>
       <SettingsSection
-        title="配置范围"
+        title="配置文件"
         hint="这里编辑的是原始配置文件；下方“有效配置”仍是 CLI 合并后的结果。"
       >
         {editor.snapshot ? (
@@ -225,7 +236,12 @@ export default function CliConfigPage({
           value={asString(value.model)}
           options={[
             { label: "继承 / 未设置", value: "" },
-            ...modelOptions(value),
+            ...buildCliModelOptions(
+              value.provider,
+              models,
+              hiddenModelKeys,
+              asString(value.model),
+            ),
           ]}
           onChange={(next) => setOptional(["model"], next)}
         />
@@ -235,7 +251,12 @@ export default function CliConfigPage({
           value={asString(value.small_model)}
           options={[
             { label: "继承 / 未设置", value: "" },
-            ...modelOptions(value),
+            ...buildCliModelOptions(
+              value.provider,
+              models,
+              hiddenModelKeys,
+              asString(value.small_model),
+            ),
           ]}
           onChange={(next) => setOptional(["small_model"], next)}
         />
@@ -318,7 +339,7 @@ export default function CliConfigPage({
         />
       </SettingsSection>
 
-      <SettingsSection title="指令与技能">
+      <CollapsibleSection title="指令与技能" hint="额外指令、Skill 路径与 URL。">
         <StringListEditor
           label="额外指令文件"
           hint="路径或 glob；会作为系统指令加载"
@@ -340,9 +361,12 @@ export default function CliConfigPage({
           placeholder="https://example.com/.well-known/skills/"
           onChange={(items) => setSkillsField("urls", items)}
         />
-      </SettingsSection>
+      </CollapsibleSection>
 
-      <SettingsSection title="Provider 与工具">
+      <CollapsibleSection
+        title="Provider 与工具"
+        hint="Provider 过滤、Plugin 及 Formatter / LSP 配置。"
+      >
         <StringListEditor
           label="禁用 Provider"
           hint="这些 Provider 不会被加载"
@@ -413,9 +437,12 @@ export default function CliConfigPage({
           value={value.lsp ?? {}}
           onApply={(next) => set(["lsp"], next)}
         />
-      </SettingsSection>
+      </CollapsibleSection>
 
-      <SettingsSection title="运行与压缩">
+      <CollapsibleSection
+        title="运行与压缩"
+        hint="上下文压缩、实验特性与工具输出限制。"
+      >
         <Toggle
           label="自动压缩上下文"
           hint="上下文快满时自动压缩"
@@ -500,9 +527,9 @@ export default function CliConfigPage({
             else set(["enterprise", "url"], next);
           }}
         />
-      </SettingsSection>
+      </CollapsibleSection>
 
-      <SettingsSection
+      <CollapsibleSection
         title="高级对象"
         hint="这些字段结构变化较少；表单不常用，直接编辑完整 JSON。"
       >
@@ -542,9 +569,9 @@ export default function CliConfigPage({
           value={value.layout ?? "auto"}
           onApply={(next) => set(["layout"], next)}
         />
-      </SettingsSection>
+      </CollapsibleSection>
 
-      <SettingsSection
+      <CollapsibleSection
         title="高级 JSONC"
         hint="直接编辑原始文件；上方表单和这里共享同一份文本。"
         action={
@@ -595,10 +622,11 @@ export default function CliConfigPage({
         <p className="settings-note">
           保存后会调用 CLI 的实例重载接口。运行中的任务可能被中断；失败时 Rust 侧会恢复上一份备份。
         </p>
-      </SettingsSection>
+      </CollapsibleSection>
 
-      <SettingsSection
+      <CollapsibleSection
         title="配置来源"
+        hint="配置路径与本地备份恢复。"
         action={
           <button className="ghost-btn" onClick={() => void loadBackups()} disabled={backupLoading}>
             {backupLoading ? "读取中…" : "刷新备份"}
@@ -664,31 +692,13 @@ export default function CliConfigPage({
             </div>
           ))
         )}
-      </SettingsSection>
+      </CollapsibleSection>
     </>
   );
 }
 
 function stringArray(value: unknown): string[] {
   return asArray(value).filter((item): item is string => typeof item === "string");
-}
-
-function modelOptions(value: Record<string, unknown>): Array<{ label: string; value: string }> {
-  const seen = new Set<string>();
-  const options: Array<{ label: string; value: string }> = [];
-  const providers = asRecord(value.provider);
-  for (const [providerID, provider] of Object.entries(providers)) {
-    const models = asRecord(asRecord(provider).models);
-    for (const modelID of Object.keys(models)) {
-      const key = `${providerID}/${modelID}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      options.push({ label: key, value: key });
-    }
-  }
-  const current = asString(value.model);
-  if (current && !seen.has(current)) options.unshift({ label: current, value: current });
-  return options;
 }
 
 function setOrRemove(

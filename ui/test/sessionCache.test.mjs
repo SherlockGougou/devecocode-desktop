@@ -48,3 +48,11 @@ test('请求期间未修改的字段使用服务器最新值', () => {
   assert.equal(result.info.agent, '新');
   assert.equal(result.parts[0].text, '服务器内容');
 });
+
+test('服务端快照不会丢失事件流观测到的工具输出结束时间', () => {
+  const observed = { ...part('p', ''), type: 'tool', streamedAt: 1234 };
+  const baseline = message('m', [observed]);
+  const snapshot = message('m', [{ ...observed, streamedAt: undefined }]);
+  const [result] = reconcileSessionMessages([snapshot], [baseline], [baseline]);
+  assert.equal(result.parts[0].streamedAt, 1234);
+});

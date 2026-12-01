@@ -33,23 +33,65 @@ type Status =
   | { kind: "saved" }
   | { kind: "error"; message: string };
 
-const PAGES: Array<{ id: SettingsPage; label: string; icon: IconName }> = [
-  { id: "appearance", label: "外观", icon: "appearance" },
-  { id: "voice", label: "语音", icon: "microphone" },
-  { id: "account", label: "账号与模型", icon: "account" },
-  { id: "agent", label: "Agent 与权限", icon: "branch" },
-  { id: "extensions", label: "扩展", icon: "puzzle" },
-  { id: "cli", label: "CLI 与服务", icon: "terminal" },
-  { id: "notifications", label: "通知", icon: "bell" },
-  { id: "diagnostics", label: "诊断", icon: "activity" },
-  { id: "about", label: "关于与更新", icon: "download" },
+const PAGES: Array<{
+  id: SettingsPage;
+  label: string;
+  hint: string;
+  icon: IconName;
+  group: string;
+}> = [
+  {
+    id: "appearance",
+    label: "通用",
+    hint: "外观、字体、语音与通知",
+    icon: "sliders",
+    group: "基础",
+  },
+  {
+    id: "account",
+    label: "账号与模型",
+    hint: "账号、配额、默认模型与 Provider",
+    icon: "account",
+    group: "工作",
+  },
+  {
+    id: "agent",
+    label: "Agent 与扩展",
+    hint: "Agent 权限、命令与扩展",
+    icon: "branch",
+    group: "工作",
+  },
+  {
+    id: "cli",
+    label: "CLI 与服务",
+    hint: "CLI 路径、服务与诊断",
+    icon: "terminal",
+    group: "高级",
+  },
+  {
+    id: "about",
+    label: "关于与诊断",
+    hint: "版本、更新与运行状态",
+    icon: "activity",
+    group: "高级",
+  },
 ];
 
-const CONFIG_PAGES = new Set<SettingsPage>(["account", "agent", "extensions", "cli"]);
+const CONFIG_PAGES = new Set<SettingsPage>(["account", "agent", "cli"]);
+const ALIASES: Partial<Record<SettingsPage, SettingsPage>> = {
+  voice: "appearance",
+  appearance: "appearance",
+  extensions: "agent",
+  agent: "agent",
+  notifications: "appearance",
+  diagnostics: "about",
+  about: "about",
+};
 
 export default function Settings() {
   const close = useApp((s) => s.closeSettings);
-  const activePage = useApp((s) => s.settingsPage);
+  const requestedPage = useApp((s) => s.settingsPage);
+  const activePage = ALIASES[requestedPage] ?? requestedPage;
   const setActivePage = useApp((s) => s.setSettingsPage);
   const directory = useApp((s) => s.directory);
   const agents = useApp((s) => s.agents);
@@ -154,6 +196,8 @@ export default function Settings() {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        // 子弹层自行处理 Esc；这里不能再关闭整个设置面板。
+        if (document.querySelector(".settings-submodal")) return;
         requestClose();
         return;
       }
@@ -201,7 +245,13 @@ export default function Settings() {
   const dirty = JSON.stringify(draft) !== JSON.stringify(original);
   const page = PAGES.find((item) => item.id === activePage) ?? PAGES[0];
   const notify = draft.notifications;
-  const showSave = activePage === "notifications" || dirty;
+  const showSave = activePage === "appearance" || dirty;
+  const cliSaveLabel =
+    activePage === "account"
+      ? "保存模型设置"
+      : activePage === "agent"
+        ? "保存 Agent 设置"
+        : "保存 CLI 配置";
 
   const patchNotifications = (patch: Partial<AppConfig["notifications"]>) =>
     setDraft({ ...draft, notifications: { ...notify, ...patch } });
@@ -254,14 +304,16 @@ export default function Settings() {
   };
 
   const changePage = (next: SettingsPage) => {
-    if (next === activePage) return;
-    // 离开 CLI 配置页会卸载编辑器；有未保存改动时先明确确认。
-    if (!CONFIG_PAGES.has(next) && cliEditor.dirty) {
-      if (!window.confirm("CLI 配置还有未保存修改，切换分类会丢弃这些修改。继续？")) {
+    const target = ALIASES[next] ?? next;
+    if (target === activePage) return;
+    if (!CONFIG_PAGES.has(target) && cliEditor.dirty) {
+      if (
+        !window.confirm("CLI 配置还有未保存修改，切换分类会丢弃这些修改。继续？")
+      ) {
         return;
       }
     }
-    setActivePage(next);
+    setActivePage(target);
   };
 
   const saveCli = async () => {
@@ -313,13 +365,19 @@ export default function Settings() {
     switch (activePage) {
       case "appearance":
         return (
-          <AppearancePage
-            menuBar={draft.menu_bar}
-            onMenuBarChange={patchMenuBar}
-          />
+          <>
+            <AppearancePage
+              menuBar={draft.menu_bar}
+              onMenuBarChange={patchMenuBar}
+            />
+            <VoicePage
+              draft={draft}
+              notifications={notify}
+              onVoiceChange={patchVoice}
+              onNotificationsChange={patchNotifications}
+            />
+          </>
         );
-      case "voice":
-        return <VoicePage draft={draft} onVoiceChange={patchVoice} />;
       case "account":
         return (
           <AccountModelsPage
@@ -331,23 +389,22 @@ export default function Settings() {
         );
       case "agent":
         return (
-          <AgentPermissionsPage
-            config={cliConfig}
-            agents={agents}
-            selectedAgent={selectedAgent}
-            editor={cliEditor}
-            directory={directory}
-            onRefreshConfig={refreshCliDerived}
-          />
-        );
-      case "extensions":
-        return (
-          <ExtensionsPage
-            directory={directory}
-            config={cliConfig}
-            editor={cliEditor}
-            onRefreshConfig={refreshCliDerived}
-          />
+          <>
+            <AgentPermissionsPage
+              config={cliConfig}
+              agents={agents}
+              selectedAgent={selectedAgent}
+              editor={cliEditor}
+              directory={directory}
+              onRefreshConfig={refreshCliDerived}
+            />
+            <ExtensionsPage
+              directory={directory}
+              config={cliConfig}
+              editor={cliEditor}
+              onRefreshConfig={refreshCliDerived}
+            />
+          </>
         );
       case "cli":
         return (
@@ -370,128 +427,37 @@ export default function Settings() {
               onServerChange={patchServer}
               onDetect={() => void detect()}
             />
-          </>
-        );
-      case "notifications":
-        return (
-          <section>
-            <h3>提醒事件</h3>
-            <Toggle
-              label="启用系统通知"
-              hint="关闭后所有通知静默"
-              checked={notify.enabled}
-              onChange={(enabled) => patchNotifications({ enabled })}
+            <DiagnosticsSection
+              runtime={runtime}
+              backendState={backendState}
+              upgradeTarget={upgradeTarget}
+              upgrading={upgrading}
+              upgradeResult={upgradeResult}
+              onUpgradeTargetChange={setUpgradeTarget}
+              onUpgrade={() => void upgradeCli()}
             />
-            <Toggle
-              label="需要授权时提醒"
-              hint="Agent 卡在等你批准，前台也提醒"
-              checked={notify.on_permission}
-              disabled={!notify.enabled}
-              onChange={(on_permission) => patchNotifications({ on_permission })}
-            />
-            <Toggle
-              label="需要回答时提醒"
-              hint="Agent 提问后会等待输入，前台也提醒"
-              checked={notify.on_question}
-              disabled={!notify.enabled}
-              onChange={(on_question) => patchNotifications({ on_question })}
-            />
-            <Toggle
-              label="任务完成时提醒"
-              checked={notify.on_idle}
-              disabled={!notify.enabled}
-              onChange={(on_idle) => patchNotifications({ on_idle })}
-            />
-            <Toggle
-              label="执行失败时提醒"
-              checked={notify.on_error}
-              disabled={!notify.enabled}
-              onChange={(on_error) => patchNotifications({ on_error })}
-            />
-            <Toggle
-              label="阶段推进时提醒"
-              hint="默认关闭，长任务时可能比较吵"
-              checked={notify.on_step}
-              disabled={!notify.enabled}
-              onChange={(on_step) => patchNotifications({ on_step })}
-            />
-            <Toggle
-              label="应用在前台时静音"
-              hint="授权和提问提醒不受影响"
-              checked={notify.quiet_when_focused}
-              disabled={!notify.enabled}
-              onChange={(quiet_when_focused) =>
-                patchNotifications({ quiet_when_focused })
-              }
-            />
-          </section>
-        );
-      case "diagnostics":
-        return (
-          <>
-            <section>
-              <h3>运行状态</h3>
-              <Row label="CLI 路径" value={runtime?.cliPath ?? "未找到"} mono />
-              <Row label="CLI 版本" value={runtime?.cliVersion ?? "未知"} />
-              <Row label="服务地址" value={runtime?.baseUrl ?? "未就绪"} mono />
-              <Row label="应用版本" value={runtime?.appVersion ?? "-"} />
-              <Row label="后端状态" value={backendLabel(backendState)} />
-            </section>
-            <section>
-              <h3>维护操作</h3>
-              <div className="settings-actions">
-                <button
-                  className="ghost-btn"
-                  onClick={() => runtime?.logDir && void api.openPath(runtime.logDir)}
-                >
-                  打开日志目录
-                </button>
-                <button
-                  className="ghost-btn"
-                  onClick={() =>
-                    runtime?.configPath && void api.openPath(runtime.configPath)
-                  }
-                >
-                  打开应用配置
-                </button>
-                <button
-                  className="ghost-btn danger"
-                  onClick={() => void api.restartApp()}
-                >
-                  重启应用
-                </button>
-              </div>
-              <p className="settings-note">
-                升级完成后需要重启应用，新的 serve 进程才会使用新 CLI。
-              </p>
-              <div className="settings-inline-form">
-                <input
-                  className="settings-input wide mono"
-                  value={upgradeTarget}
-                  placeholder="目标版本，留空升级到 latest"
-                  onChange={(event) => setUpgradeTarget(event.target.value)}
-                />
-                <button
-                  className="ghost-btn"
-                  onClick={() => void upgradeCli()}
-                  disabled={upgrading}
-                >
-                  {upgrading ? "升级中…" : "升级 CLI"}
-                </button>
-              </div>
-              {upgradeResult && <p className="settings-note">{upgradeResult}</p>}
-            </section>
           </>
         );
       case "about":
         return (
-          <AboutPage
-            runtime={runtime}
-            autoCheck={draft.updates.auto_check}
-            onAutoCheckChange={(auto_check) =>
-              setDraft({ ...draft, updates: { ...draft.updates, auto_check } })
-            }
-          />
+          <>
+            <AboutPage
+              runtime={runtime}
+              autoCheck={draft.updates.auto_check}
+              onAutoCheckChange={(auto_check) =>
+                setDraft({ ...draft, updates: { ...draft.updates, auto_check } })
+              }
+            />
+            <DiagnosticsSection
+              runtime={runtime}
+              backendState={backendState}
+              upgradeTarget={upgradeTarget}
+              upgrading={upgrading}
+              upgradeResult={upgradeResult}
+              onUpgradeTargetChange={setUpgradeTarget}
+              onUpgrade={() => void upgradeCli()}
+            />
+          </>
         );
       default:
         return null;
@@ -523,17 +489,27 @@ export default function Settings() {
 
         <div className="settings-layout">
           <nav className="settings-nav" aria-label="设置分类">
-            {PAGES.map((item) => (
-              <button
-                key={item.id}
-                className={`settings-nav-btn ${activePage === item.id ? "active" : ""}`}
-                onClick={() => changePage(item.id)}
-                aria-current={activePage === item.id ? "page" : undefined}
-              >
-                <Icon name={item.icon} size={17} />
-                <span>{item.label}</span>
-              </button>
-            ))}
+            {PAGES.reduce<ReactNode[]>((nodes, item, index) => {
+              if (index === 0 || PAGES[index - 1].group !== item.group) {
+                nodes.push(
+                  <div className="settings-nav-label" key={`group-${item.group}`}>
+                    {item.group}
+                  </div>,
+                );
+              }
+              nodes.push(
+                <button
+                  key={item.id}
+                  className={`settings-nav-btn ${activePage === item.id ? "active" : ""}`}
+                  onClick={() => changePage(item.id)}
+                  aria-current={activePage === item.id ? "page" : undefined}
+                >
+                  <Icon name={item.icon} size={17} />
+                  <span>{item.label}</span>
+                </button>,
+              );
+              return nodes;
+            }, [])}
           </nav>
 
           <div
@@ -545,17 +521,23 @@ export default function Settings() {
             <div className="settings-page">
               <header className="settings-page-head">
                 <h2 id="settings-page-title">{page.label}</h2>
+                <p>{page.hint}</p>
               </header>
               {isConfigPage && (
                 <div className="settings-scope-bar">
                   <div className="settings-scope-copy">
-                    <strong>配置范围</strong>
+                    <strong>
+                      {cliScope === "project" ? "当前工作区配置" : "全局配置"}
+                    </strong>
                     <small>
                       {cliScope === "project"
                         ? directory ?? "未选择工作区"
                         : sources?.global_path ?? "全局 deveco.jsonc"}
                     </small>
                   </div>
+                  {cliEditor.dirty && (
+                    <span className="settings-scope-dirty">未保存</span>
+                  )}
                   <div className="seg">
                     <button
                       className={`seg-btn ${cliScope === "global" ? "on" : ""}`}
@@ -567,6 +549,7 @@ export default function Settings() {
                       className={`seg-btn ${cliScope === "project" ? "on" : ""}`}
                       onClick={() => changeScope("project")}
                       disabled={!directory}
+                      title={directory ? undefined : "先选择一个工作区"}
                     >
                       当前工作区
                     </button>
@@ -579,7 +562,7 @@ export default function Settings() {
         </div>
 
         <footer className="settings-foot">
-          <span className="settings-status">
+          <span className="settings-status" role="status" aria-live="polite">
             {status.kind === "error" && <span className="err">{status.message}</span>}
             {cliEditor.error && <span className="err">{cliEditor.error}</span>}
             {cliEditor.notice && <span className="ok">{cliEditor.notice}</span>}
@@ -603,7 +586,7 @@ export default function Settings() {
                   cliEditor.parseErrors.length > 0
                 }
               >
-                {cliEditor.saving ? "保存中…" : "保存 CLI 配置"}
+                {cliEditor.saving ? "保存中…" : cliSaveLabel}
               </button>
             )}
             {showSave && (
@@ -623,6 +606,69 @@ export default function Settings() {
         </footer>
       </div>
     </div>
+  );
+}
+
+function DiagnosticsSection({
+  runtime,
+  backendState,
+  upgradeTarget,
+  upgrading,
+  upgradeResult,
+  onUpgradeTargetChange,
+  onUpgrade,
+}: {
+  runtime: RuntimeInfo | null;
+  backendState: string;
+  upgradeTarget: string;
+  upgrading: boolean;
+  upgradeResult: string | null;
+  onUpgradeTargetChange: (value: string) => void;
+  onUpgrade: () => void;
+}) {
+  return (
+    <section>
+      <h3>运行状态</h3>
+      <Row label="CLI 路径" value={runtime?.cliPath ?? "未找到"} mono />
+      <Row label="CLI 版本" value={runtime?.cliVersion ?? "未知"} />
+      <Row label="服务地址" value={runtime?.baseUrl ?? "未就绪"} mono />
+      <Row label="应用版本" value={runtime?.appVersion ?? "-"} />
+      <Row label="后端状态" value={backendLabel(backendState)} />
+      <div className="settings-actions">
+        <button
+          className="ghost-btn"
+          onClick={() => runtime?.logDir && void api.openPath(runtime.logDir)}
+        >
+          打开日志目录
+        </button>
+        <button
+          className="ghost-btn"
+          onClick={() =>
+            runtime?.configPath && void api.openPath(runtime.configPath)
+          }
+        >
+          打开应用配置
+        </button>
+        <button className="ghost-btn danger" onClick={() => void api.restartApp()}>
+          重启应用
+        </button>
+      </div>
+      <p className="settings-note">
+        升级完成后需要重启应用，新的 serve 进程才会使用新 CLI。
+      </p>
+      <div className="settings-inline-form">
+        <input
+          className="settings-input wide mono"
+          value={upgradeTarget}
+          placeholder="目标版本，留空升级到 latest"
+          onChange={(event) => onUpgradeTargetChange(event.target.value)}
+        />
+        <button className="ghost-btn" onClick={onUpgrade} disabled={upgrading}>
+          {upgrading ? "升级中…" : "升级 CLI"}
+        </button>
+      </div>
+      {upgradeResult && <p className="settings-note">{upgradeResult}</p>}
+    </section>
   );
 }
 

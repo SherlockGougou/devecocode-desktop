@@ -70,8 +70,12 @@ HarmonyOS 定制分支）的 HTTP + SSE 契约，提供自研三栏界面、系�
   确认影响范围，外部 revert 状态会在会话底部提供恢复入口。
 - 状态栏：轮次、Token 总量与缓存命中、上下文占用和输出速度（TPS）；悬浮查看未缓存
   输入、输出、推理与缓存明细。
+- 界面采用冷灰分层与单一蓝色强调，当前工作区、选中会话、激活面板和主操作共用同一强调色；
+  窄窗口隐藏缓存命中等次要指标，完整数据仍保留在悬浮提示中。
+- 新建会话欢迎页提供三条示例任务，点击后填入输入框，用户仍可编辑后再发送。
 - Composer：模型、Agent、推理档位、斜杠命令、`@` 文件引用、文件附件、剪贴板截图、
   macOS 本地语音输入，按工作区与会话保存未发送文字草稿，以及执行中的排队/引导消息托盘。
+  模型菜单和设置下拉包含账号内置模型；首次运行默认隐藏 `opencode` 模型，可在设置中重新启用。
 - 右栏：工作区/会话双来源 diff、目录分组与统一 diff 查看器、懒加载文件树、搜索与系统预览、
   任务详情、HarmonyOS 设备截图。
 - 底部终端：标题栏终端按钮或 `⌘J` 展开，当前工作区启动本地 Shell；支持输入、滚动、
@@ -85,7 +89,8 @@ HarmonyOS 定制分支）的 HTTP + SSE 契约，提供自研三栏界面、系�
   菜单中的“检查更新…”直接后台检查，不跳转设置；普通版与 Offline 版各自使用独立更新清单，
   Offline 版更新会同时替换内置 CLI。
 - macOS 集成：菜单栏常驻、原生菜单、授权/提问/完成/失败系统通知、窗口状态恢复和全局右键菜单。
-- 可靠性：实时后端监管、崩溃自愈、进程组回收、代理健康检查和 `/global/event` 订阅。
+- 可靠性：实时后端监管、崩溃自愈、进程组回收、代理健康检查和 `/global/event` 订阅；
+  SSE 界面增量按批转发，窗口隐藏时暂停普通增量，恢复后只在确有缺口时重新对账快照。
 
 详细行为见[功能说明](docs/features.md)。
 
@@ -179,7 +184,7 @@ npm run check:selftest
 - `.github/workflows/dependabot-automerge.yml` 对 patch/minor 更新在 7 项必需检查通过后
   自动 squash 合并；major 和未知类型继续人工处理。
 - `.github/workflows/release-check.yml` 手动检查版本一致性、双语 Release notes 和占位符；
-  `npm run release:prepare -- 0.3.0` 同步四个版本文件。
+  `npm run release:prepare -- 0.3.1` 同步四个版本文件。
 - `.github/workflows/release.yml` 在推送 `v*` 标签或手动触发时构建 Apple Silicon 与 Intel
   两种 DMG，并额外构建包含固定 CLI 的 Offline 版本。发布使用 draft-first：普通版、
   Offline 版、双语 notes、`SHA256SUMS.txt` 和两套 updater 清单全部完成后才公开。

@@ -48,7 +48,7 @@ export default function App() {
   const dismissError = useApp((s) => s.dismissError);
   const openSettings = useApp((s) => s.openSettings);
   const boot = useApp((s) => s.boot);
-  const onSse = useApp((s) => s.onSse);
+  const onSseBatch = useApp((s) => s.onSseBatch);
   const unreadCount = useApp(
     (s) => Object.values(s.unreadSessions).filter(Boolean).length,
   );
@@ -63,9 +63,35 @@ export default function App() {
     booted.current = true;
 
     const unlisteners: Array<() => void> = [];
-    listen<string>("deveco://sse", (event) => onSse(event.payload)).then((un) =>
+    let resyncTimer: number | null = null;
+    const runResync = () => {
+      resyncTimer = null;
+      const state = useApp.getState();
+      if (state.booting) {
+        resyncTimer = window.setTimeout(runResync, 250);
+        return;
+      }
+      void state.refreshAfterReconnect();
+    };
+    const scheduleResync = () => {
+      if (resyncTimer !== null) window.clearTimeout(resyncTimer);
+      resyncTimer = window.setTimeout(runResync, 120);
+    };
+    listen<string[]>("deveco://sse-batch", (event) =>
+      onSseBatch(event.payload),
+    ).then((un) => unlisteners.push(un));
+    listen<boolean>("deveco://sse-resync", scheduleResync).then((un) =>
       unlisteners.push(un),
     );
+    const reportVisibility = () => {
+      void api
+        .setUiVisibility(document.visibilityState === "visible")
+        .catch((error: unknown) => {
+          console.warn("同步界面可见性失败", error);
+        });
+    };
+    reportVisibility();
+    document.addEventListener("visibilitychange", reportVisibility);
     listen<{ message: string; detail?: string; error: boolean }>("deveco://status", (event) => {
       if (!event.payload.error && event.payload.message) {
         useApp.setState({ bootMessage: event.payload.message });
@@ -149,10 +175,12 @@ export default function App() {
 
     void boot();
     return () => {
+      if (resyncTimer !== null) window.clearTimeout(resyncTimer);
+      document.removeEventListener("visibilitychange", reportVisibility);
       window.removeEventListener("keydown", onKey);
       unlisteners.forEach((un) => un());
     };
-  }, [boot, onSse]);
+  }, [boot, onSseBatch]);
 
   // 启动阶段后端就失败时不要一直卡在启动页（原来要等 60s 轮询超时）：
   // 直接进主界面，用提示条给出原因与「重试 / 诊断」出口。

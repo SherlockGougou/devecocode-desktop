@@ -9,6 +9,7 @@ import {
 } from "../../cliConfig";
 import type { CliConfigSummary, McpServerInfo, SkillStatus } from "../../types";
 import {
+  CollapsibleSection,
   EmptyState,
   FormModal,
   JsonFieldEditor,
@@ -540,7 +541,10 @@ export default function ExtensionsPage({
         />
       </SettingsSection>
 
-      <SettingsSection title="Plugins" hint="只编辑配置入口；npm 包仍需在外部安装。">
+      <CollapsibleSection
+        title="Plugins"
+        hint="只编辑配置入口；npm 包仍需在外部安装。"
+      >
         <JsonFieldEditor
           label="Plugin 入口"
           hint="字符串或 [入口, 选项对象] 元组；写入当前作用域的 plugin 数组"
@@ -555,7 +559,7 @@ export default function ExtensionsPage({
             CLI 当前已加载：{config.pluginNames.join("、")}
           </div>
         )}
-      </SettingsSection>
+      </CollapsibleSection>
 
       {mcpDraft && (
         <FormModal

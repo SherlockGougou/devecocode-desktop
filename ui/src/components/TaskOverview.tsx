@@ -33,6 +33,11 @@ function summarize(messages: Message[]) {
 
 export default function TaskOverview() {
   const open = useApp((s) => s.overviewOpen);
+  return open ? <TaskOverviewCard /> : null;
+}
+
+function TaskOverviewCard() {
+  const open = useApp((s) => s.overviewOpen);
   const pinned = useApp((s) => s.overviewPinned);
   const directory = useApp((s) => s.directory);
   const sessionID = useApp((s) => s.sessionID);

@@ -281,6 +281,20 @@ export default function Composer() {
     void loadModels();
   }, [loadModels]);
 
+  useEffect(
+    () =>
+      onAppEvent("insert-composer-text", ({ text, focus = true }) => {
+        applyText(text);
+        if (!focus) return;
+        requestAnimationFrame(() => {
+          const area = areaRef.current;
+          area?.focus();
+          area?.setSelectionRange(text.length, text.length);
+        });
+      }),
+    [],
+  );
+
   useEffect(() => {
     const area = areaRef.current;
     if (!area) return;

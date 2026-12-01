@@ -7,7 +7,12 @@ import type {
   VoiceStatus,
 } from "../../types";
 import { Icon } from "../Icon";
-import { SettingsSection, Tag, Toggle } from "./SettingsPrimitives";
+import {
+  CollapsibleSection,
+  SettingsSection,
+  Tag,
+  Toggle,
+} from "./SettingsPrimitives";
 
 const PERMISSION_LABELS: Record<VoicePermissionState, string> = {
   authorized: "已允许",
@@ -54,10 +59,16 @@ function PermissionRow({
 
 export default function VoicePage({
   draft,
+  notifications,
   onVoiceChange,
+  onNotificationsChange,
 }: {
   draft: AppConfig;
+  notifications: AppConfig["notifications"];
   onVoiceChange: (patch: Partial<AppConfig["voice"]>) => void;
+  onNotificationsChange: (
+    patch: Partial<AppConfig["notifications"]>,
+  ) => void;
 }) {
   const [status, setStatus] = useState<VoiceStatus | null>(null);
   const [locales, setLocales] = useState<VoiceLocale[]>([]);
@@ -98,7 +109,7 @@ export default function VoicePage({
 
   return (
     <>
-      <SettingsSection
+      <CollapsibleSection
         title="权限"
         hint="首次使用时 macOS 会分别询问；被拒绝后可从这里的系统设置入口重新允许。"
         action={
@@ -132,9 +143,9 @@ export default function VoicePage({
         ) : (
           !error && <div className="settings-note">正在读取权限状态…</div>
         )}
-      </SettingsSection>
+      </CollapsibleSection>
 
-      <SettingsSection
+      <CollapsibleSection
         title="识别语言"
         hint="只显示这台 Mac 当前支持本地识别的语言；离线资源由系统键盘听写管理。"
       >
@@ -178,18 +189,18 @@ export default function VoicePage({
             没有发现可用的本地语音语言。请先在 macOS 系统设置的键盘听写中启用并下载语言资源。
           </div>
         )}
-      </SettingsSection>
+      </CollapsibleSection>
 
-      <SettingsSection title="输入方式">
+      <CollapsibleSection title="输入方式" hint="语音条只在对话输入框中使用。">
         <Toggle
           label="长按左 ⌥ 开始语音输入"
           hint="仅在对话输入框聚焦时生效；松开结束，不会注册全局快捷键"
           checked={draft.voice.hold_option}
           onChange={(hold_option) => onVoiceChange({ hold_option })}
         />
-      </SettingsSection>
+      </CollapsibleSection>
 
-      <SettingsSection title="隐私">
+      <CollapsibleSection title="隐私" hint="音频不写入磁盘，也不进入日志。">
         <div className="voice-privacy-note">
           <Icon name="shield" size={15} />
           <p>
@@ -197,7 +208,62 @@ export default function VoicePage({
             识别结果在停止后进入当前输入框，仍可在发送前自由修改。
           </p>
         </div>
-      </SettingsSection>
+      </CollapsibleSection>
+
+      <CollapsibleSection
+        title="通知"
+        hint="提醒事件与前台静音策略"
+        defaultOpen
+      >
+        <Toggle
+          label="启用系统通知"
+          hint="关闭后所有通知静默"
+          checked={notifications.enabled}
+          onChange={(enabled) => onNotificationsChange({ enabled })}
+        />
+        <Toggle
+          label="需要授权时提醒"
+          hint="Agent 卡在等你批准，前台也提醒"
+          checked={notifications.on_permission}
+          disabled={!notifications.enabled}
+          onChange={(on_permission) => onNotificationsChange({ on_permission })}
+        />
+        <Toggle
+          label="需要回答时提醒"
+          hint="Agent 提问后会等待输入，前台也提醒"
+          checked={notifications.on_question}
+          disabled={!notifications.enabled}
+          onChange={(on_question) => onNotificationsChange({ on_question })}
+        />
+        <Toggle
+          label="任务完成时提醒"
+          checked={notifications.on_idle}
+          disabled={!notifications.enabled}
+          onChange={(on_idle) => onNotificationsChange({ on_idle })}
+        />
+        <Toggle
+          label="执行失败时提醒"
+          checked={notifications.on_error}
+          disabled={!notifications.enabled}
+          onChange={(on_error) => onNotificationsChange({ on_error })}
+        />
+        <Toggle
+          label="阶段推进时提醒"
+          hint="默认关闭，长任务时可能比较吵"
+          checked={notifications.on_step}
+          disabled={!notifications.enabled}
+          onChange={(on_step) => onNotificationsChange({ on_step })}
+        />
+        <Toggle
+          label="应用在前台时静音"
+          hint="授权和提问提醒不受影响"
+          checked={notifications.quiet_when_focused}
+          disabled={!notifications.enabled}
+          onChange={(quiet_when_focused) =>
+            onNotificationsChange({ quiet_when_focused })
+          }
+        />
+      </CollapsibleSection>
     </>
   );
 }

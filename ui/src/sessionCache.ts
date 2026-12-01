@@ -77,5 +77,22 @@ export function reconcileSessionMessages(
       parts,
     };
   }
-  return merged;
+  return merged.map((message) => {
+    const live = after.get(message.info.id);
+    if (!live) return message;
+    const liveParts = new Map(live.parts.map((part) => [part.id, part]));
+    let changed = false;
+    const parts = message.parts.map((part) => {
+      const observed = liveParts.get(part.id);
+      if (
+        observed?.streamedAt === undefined ||
+        part.streamedAt !== undefined
+      ) {
+        return part;
+      }
+      changed = true;
+      return { ...part, streamedAt: observed.streamedAt };
+    });
+    return changed ? { ...message, parts } : message;
+  });
 }

@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { Icon } from "../Icon";
 
 export function SettingsSection({
   title,
@@ -23,6 +24,43 @@ export function SettingsSection({
         </div>
       )}
       {children}
+    </section>
+  );
+}
+
+export function CollapsibleSection({
+  title,
+  hint,
+  action,
+  defaultOpen = false,
+  children,
+}: {
+  title: string;
+  hint?: string;
+  action?: ReactNode;
+  defaultOpen?: boolean;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+
+  return (
+    <section className={`settings-collapsible ${open ? "open" : ""}`}>
+      <div className="settings-collapse-head">
+        <button
+          type="button"
+          className="settings-collapse-trigger"
+          aria-expanded={open}
+          onClick={() => setOpen((current) => !current)}
+        >
+          <Icon name={open ? "chevron-down" : "chevron-right"} size={14} />
+          <span className="settings-collapse-copy">
+            <span className="settings-collapse-title">{title}</span>
+            {hint && <small>{hint}</small>}
+          </span>
+        </button>
+        {action && <div className="settings-collapse-action">{action}</div>}
+      </div>
+      {open && <div className="settings-collapse-body">{children}</div>}
     </section>
   );
 }
@@ -65,10 +103,16 @@ export function Toggle({
 }) {
   return (
     <div className={`settings-row ${disabled ? "disabled" : ""}`}>
-      <div className="settings-label">
+      <button
+        type="button"
+        className="settings-label settings-toggle-label"
+        disabled={disabled}
+        tabIndex={-1}
+        onClick={() => onChange(!checked)}
+      >
         <span>{label}</span>
         {hint && <small>{hint}</small>}
-      </div>
+      </button>
       <button
         className={`switch ${checked ? "on" : ""}`}
         disabled={disabled}
@@ -79,6 +123,63 @@ export function Toggle({
       >
         <span />
       </button>
+    </div>
+  );
+}
+
+export function ConfirmDialog({
+  title,
+  message,
+  detail,
+  confirmLabel = "确认",
+  busy,
+  onConfirm,
+  onCancel,
+}: {
+  title: string;
+  message: string;
+  detail?: string;
+  confirmLabel?: string;
+  busy?: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || busy) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onCancel();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [busy, onCancel]);
+
+  return (
+    <div className="settings-submodal-overlay" onClick={onCancel} role="presentation">
+      <div
+        className="settings-submodal settings-confirm"
+        role="alertdialog"
+        aria-modal="true"
+        aria-label={title}
+        onClick={(event) => event.stopPropagation()}
+      >
+        <header className="settings-submodal-head">
+          <h3>{title}</h3>
+        </header>
+        <div className="settings-submodal-body">
+          <p className="settings-confirm-message">{message}</p>
+          {detail && <p className="settings-confirm-detail">{detail}</p>}
+        </div>
+        <footer className="settings-submodal-foot">
+          <button className="ghost-btn" onClick={onCancel} disabled={busy}>
+            取消
+          </button>
+          <button className="danger-btn" onClick={onConfirm} disabled={busy}>
+            {busy ? "处理中…" : confirmLabel}
+          </button>
+        </footer>
+      </div>
     </div>
   );
 }
@@ -392,6 +493,17 @@ export function FormModal({
   saveLabel?: string;
   error?: string | null;
 }) {
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [onClose]);
+
   return (
     <div className="settings-submodal-overlay" onClick={onClose}>
       <div

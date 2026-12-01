@@ -9,6 +9,7 @@
   "include": [
     "src/sessionPermission.ts",
     "src/permissionGate.ts",
+    "src/permissionSnapshot.ts",
     "src/filePreview.ts",
     "src/productAgreement.ts",
     "src/questions.ts",
@@ -17,6 +18,10 @@
     "src/voice.ts",
     "src/dockBadge.ts",
     "src/sessionTree.ts",
+    "src/sessionSnapshot.ts",
+    "src/sessionStatusSnapshot.ts",
+    "src/models.ts",
+    "src/components/settings/accountModels.ts",
     "src/types.ts"
   ]
 }

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../api";
-import { applyConfigChanges, asArray, asRecord, asString } from "../../cliConfig";
+import { applyConfigChanges, asRecord, asString } from "../../cliConfig";
 import { modelKey } from "../../models";
 import {
   PRODUCT_AGREEMENT_REVIEW_REQUIRED,
@@ -11,86 +11,40 @@ import { useApp } from "../../store";
 import type {
   AuthEntry,
   CliConfigSummary,
-  ModelInfo,
   ProductAgreement,
   ProviderAuthAuthorization,
   ProviderAuthMethods,
   ProviderOverview,
-  QuotaWindow,
   StatsQuota,
   StatsUsage,
 } from "../../types";
 import {
+  CollapsibleSection,
+  ConfirmDialog,
   EmptyState,
   FormModal,
-  JsonFieldEditor,
   Row,
   SelectField,
-  SettingsSection,
   Tag,
   TextField,
-  Toggle,
-  formatCost,
-  formatNumber,
-  formatTokens,
 } from "./SettingsPrimitives";
+import AccountOverview from "./AccountOverview";
+import ModelVisibilityDialog from "./ModelVisibilityDialog";
+import ProviderSection from "./ProviderSection";
+import UsageSection from "./UsageSection";
+import {
+  buildModelOptions,
+  buildModelGroups,
+  mergeProviderRows,
+  providerLabel,
+  quotaRows as toQuotaRows,
+} from "./accountModels";
 import type { CliConfigEditor } from "./useCliConfigEditor";
 
 type LoadState = "loading" | "ready" | "error";
 
 /** 自动 OAuth 要等待用户在浏览器完成授权；轮询与回调共用同一等待窗口。 */
 const AUTO_OAUTH_WAIT_MS = 10 * 60_000;
-
-const SOURCE_LABELS: Record<string, string> = {
-  config: "配置",
-  api: "API Key",
-  env: "环境变量",
-  custom: "自定义",
-};
-
-function providerLabel(id: string): string {
-  if (id === "deveco") return "DevEco Code";
-  if (id === "github-copilot") return "GitHub Copilot";
-  if (id === "openai") return "OpenAI";
-  if (id === "gitlab") return "GitLab";
-  return id;
-}
-
-function quotaLabel(name: string): string {
-  if (name === "hourly") return "每小时";
-  if (name === "weekly") return "每周";
-  return "每月";
-}
-
-function quotaPercent(window: QuotaWindow): number | null {
-  if (!window.total || window.total <= 0) return null;
-  const used = window.used ?? Math.max(0, window.total - (window.remaining ?? window.total));
-  return Math.min(100, Math.max(0, (used / window.total) * 100));
-}
-
-function resetLabel(value?: string): string | null {
-  if (!value) return null;
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat("zh-CN", {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(date);
-}
-
-function totalTokens(usage: StatsUsage | null): number {
-  if (!usage) return 0;
-  const tokens = usage.total.tokens;
-  return (
-    tokens.input +
-    tokens.output +
-    tokens.reasoning +
-    tokens.cache.read +
-    tokens.cache.write
-  );
-}
 
 type ProviderDraft = {
   id: string;
@@ -103,16 +57,10 @@ type ProviderDraft = {
   output: string;
 };
 
-const EMPTY_PROVIDER: ProviderDraft = {
-  id: "",
-  name: "",
-  npm: "@ai-sdk/openai-compatible",
-  baseURL: "",
-  apiKey: "",
-  modelID: "",
-  context: "",
-  output: "",
-};
+type ConfirmState =
+  | { kind: "logout"; providerID: string }
+  | { kind: "delete-provider"; providerID: string }
+  | { kind: "delete-model"; providerID: string; modelID: string };
 
 export default function AccountModelsPage({
   directory,
@@ -132,9 +80,21 @@ export default function AccountModelsPage({
   const [usage, setUsage] = useState<StatsUsage | null>(null);
   const [authMethods, setAuthMethods] = useState<ProviderAuthMethods>({});
   const [agreement, setAgreement] = useState<ProductAgreement | null>(null);
+  const [authLoadError, setAuthLoadError] = useState<string | null>(null);
+  const [authMethodsError, setAuthMethodsError] = useState<string | null>(null);
+  const [quotaError, setQuotaError] = useState<string | null>(null);
+  const [usageError, setUsageError] = useState<string | null>(null);
+  const [providersError, setProvidersError] = useState<string | null>(null);
+  const [agreementError, setAgreementError] = useState<string | null>(null);
+  const [lastUpdated, setLastUpdated] = useState<number | null>(null);
   const [agreementBusy, setAgreementBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [providerError, setProviderError] = useState<string | null>(null);
+  const [modelDialogOpen, setModelDialogOpen] = useState(false);
+  const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
   const [authBusy, setAuthBusy] = useState<string | null>(null);
   const [authDialog, setAuthDialog] = useState<string | null>(null);
   const [authMethodIndex, setAuthMethodIndex] = useState(0);
@@ -186,24 +146,56 @@ export default function AccountModelsPage({
       api.productAgreement(),
     ]).then(([authResult, providerResult, quotaResult, usageResult, methodResult, agreementResult]) => {
       if (cancelled) return;
-      if (authResult.status === "fulfilled") setAuth(authResult.value);
-      else setAuth([]);
-      if (providerResult.status === "fulfilled") setProviders(providerResult.value);
-      else setProviders(null);
-      if (quotaResult.status === "fulfilled") setQuota(quotaResult.value);
-      else setQuota(null);
-      if (usageResult.status === "fulfilled") setUsage(usageResult.value);
-      else setUsage(null);
-      if (methodResult.status === "fulfilled") setAuthMethods(methodResult.value);
-      else setAuthMethods({});
-      if (agreementResult.status === "fulfilled") setAgreement(agreementResult.value);
-      else setAgreement(null);
+      if (authResult.status === "fulfilled") {
+        setAuth(authResult.value);
+        setAuthLoadError(null);
+      } else {
+        setAuth([]);
+        setAuthLoadError(String(authResult.reason));
+      }
+      if (providerResult.status === "fulfilled") {
+        setProviders(providerResult.value);
+        setProvidersError(null);
+      } else {
+        setProviders(null);
+        setProvidersError(String(providerResult.reason));
+      }
+      if (quotaResult.status === "fulfilled") {
+        setQuota(quotaResult.value);
+        setQuotaError(null);
+      } else {
+        setQuota(null);
+        setQuotaError(String(quotaResult.reason));
+      }
+      if (usageResult.status === "fulfilled") {
+        setUsage(usageResult.value);
+        setUsageError(null);
+      } else {
+        setUsage(null);
+        setUsageError(String(usageResult.reason));
+      }
+      if (methodResult.status === "fulfilled") {
+        setAuthMethods(methodResult.value);
+        setAuthMethodsError(null);
+      } else {
+        setAuthMethods({});
+        setAuthMethodsError(String(methodResult.reason));
+      }
+      if (agreementResult.status === "fulfilled") {
+        setAgreement(agreementResult.value);
+        setAgreementError(null);
+      } else {
+        setAgreement(null);
+        setAgreementError(String(agreementResult.reason));
+      }
+      setLastUpdated(Date.now());
       setState(
         authResult.status === "rejected" &&
           providerResult.status === "rejected" &&
           quotaResult.status === "rejected" &&
           usageResult.status === "rejected" &&
-          methodResult.status === "rejected"
+          methodResult.status === "rejected" &&
+          agreementResult.status === "rejected"
           ? "error"
           : "ready",
       );
@@ -225,7 +217,7 @@ export default function AccountModelsPage({
           setAuthBusy(null);
           setAuthDialog(null);
           setAuthAuthorization(null);
-          await refreshAuth();
+          await loadAccountData();
           await loadModels(true);
         }
       } catch {
@@ -233,7 +225,7 @@ export default function AccountModelsPage({
       }
     }, 2000);
     const timeout = window.setTimeout(() => {
-      if (!cancelled) setActionError("登录等待超时，可以在浏览器完成后再刷新账号。");
+      if (!cancelled) setAuthError("登录等待超时，可以在浏览器完成后再刷新账号。");
     }, AUTO_OAUTH_WAIT_MS);
     return () => {
       cancelled = true;
@@ -242,23 +234,7 @@ export default function AccountModelsPage({
     };
   }, [authAuthorization, authDialog, loadModels]);
 
-  const refresh = async () => {
-    setRefreshing(true);
-    setActionError(null);
-    try {
-      const [nextProviders] = await Promise.all([
-        api.refreshProviders(directory ?? undefined),
-        loadModels(true),
-      ]);
-      setProviders(nextProviders);
-    } catch (error) {
-      setActionError(String(error));
-    } finally {
-      setRefreshing(false);
-    }
-  };
-
-  const refreshAuth = async () => {
+  const loadAccountData = async () => {
     const [nextAuth, nextMethods, nextAgreement, nextProviders] = await Promise.all([
       api.authEntries(),
       api.providerAuthMethods(directory ?? undefined),
@@ -269,7 +245,87 @@ export default function AccountModelsPage({
     setAuthMethods(nextMethods);
     setAgreement(nextAgreement);
     setProviders(nextProviders);
+    setAuthLoadError(null);
+    setAuthMethodsError(null);
+    setAgreementError(null);
+    setProvidersError(null);
+    setAuthError(null);
+    setLastUpdated(Date.now());
     return nextAuth;
+  };
+
+  const refreshAll = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    setActionError(null);
+    const usageRequest = directory
+      ? api.usage(directory, 30)
+      : Promise.resolve<StatsUsage | null>(null);
+    const [authResult, providerResult, quotaResult, usageResult, methodResult, agreementResult] =
+      (await Promise.allSettled([
+        api.authEntries(),
+        api.refreshProviders(directory ?? undefined),
+        api.quota(),
+        usageRequest,
+        api.providerAuthMethods(directory ?? undefined),
+        api.productAgreement(),
+        loadModels(true),
+      ])) as [
+        PromiseSettledResult<AuthEntry[]>,
+        PromiseSettledResult<ProviderOverview>,
+        PromiseSettledResult<StatsQuota>,
+        PromiseSettledResult<StatsUsage | null>,
+        PromiseSettledResult<ProviderAuthMethods>,
+        PromiseSettledResult<ProductAgreement>,
+        PromiseSettledResult<void>,
+      ];
+    let updated = false;
+    if (authResult.status === "fulfilled") {
+      setAuth(authResult.value);
+      setAuthLoadError(null);
+      updated = true;
+    } else {
+      setAuthLoadError(String(authResult.reason));
+    }
+    if (providerResult.status === "fulfilled") {
+      setProviders(providerResult.value);
+      setProvidersError(null);
+      updated = true;
+    } else {
+      setProvidersError(String(providerResult.reason));
+    }
+    if (quotaResult.status === "fulfilled") {
+      setQuota(quotaResult.value);
+      setQuotaError(null);
+      updated = true;
+    } else {
+      setQuotaError(String(quotaResult.reason));
+    }
+    if (usageResult.status === "fulfilled") {
+      setUsage(usageResult.value);
+      setUsageError(null);
+      updated = true;
+    } else {
+      setUsageError(String(usageResult.reason));
+    }
+    if (methodResult.status === "fulfilled") {
+      setAuthMethods(methodResult.value);
+      setAuthMethodsError(null);
+      updated = true;
+    } else {
+      setAuthMethodsError(String(methodResult.reason));
+    }
+    if (agreementResult.status === "fulfilled") {
+      setAgreement(agreementResult.value);
+      setAgreementError(null);
+      updated = true;
+    } else {
+      setAgreementError(String(agreementResult.reason));
+    }
+    setLastUpdated(Date.now());
+    setState(updated ? "ready" : "error");
+    if (!updated) setActionError("账号与模型信息刷新失败，请确认 CLI 服务已连接。");
+    setRefreshing(false);
   };
 
   const beginAuth = (providerID: string) => {
@@ -282,6 +338,7 @@ export default function AccountModelsPage({
     setAuthAuthorization(null);
     setAuthCode("");
     setActionError(null);
+    setAuthError(null);
   };
 
   const loginProvider = authDialog;
@@ -293,7 +350,7 @@ export default function AccountModelsPage({
     const flow = ++authFlowToken.current;
     pendingAuthProvider.current = null;
     setAuthBusy(loginProvider);
-    setActionError(null);
+    setAuthError(null);
     try {
       if (loginMethod.type === "api") {
         const key = authInputs.key?.trim() ?? "";
@@ -305,9 +362,9 @@ export default function AccountModelsPage({
           }
         }
         await api.setProviderApiKey(loginProvider, key, metadata);
-        setAuthDialog(null);
-        await refreshAuth();
+        await loadAccountData();
         await loadModels(true);
+        setAuthDialog(null);
       } else {
         const result = await api.providerOAuthAuthorize(
           loginProvider,
@@ -335,7 +392,7 @@ export default function AccountModelsPage({
             })
             .catch((error) => {
               if (authFlowToken.current !== flow) return;
-              setActionError(String(error));
+              setAuthError(String(error));
             });
         }
         if (result.url.trim()) {
@@ -343,7 +400,7 @@ export default function AccountModelsPage({
         }
       }
     } catch (error) {
-      if (flow === authFlowToken.current) setActionError(String(error));
+      if (flow === authFlowToken.current) setAuthError(String(error));
     } finally {
       if (flow === authFlowToken.current) setAuthBusy(null);
     }
@@ -353,12 +410,12 @@ export default function AccountModelsPage({
     if (!loginProvider) return;
     const flow = authFlowToken.current;
     setAuthBusy(loginProvider);
-    setActionError(null);
+    setAuthError(null);
     try {
-      const nextAuth = await refreshAuth();
+      const nextAuth = await loadAccountData();
       if (!nextAuth.some((entry) => entry.providerID === loginProvider)) {
         if (flow === authFlowToken.current) {
-          setActionError("尚未检测到登录完成，请先在浏览器中完成授权。");
+          setAuthError("尚未检测到登录完成，请先在浏览器中完成授权。");
         }
         return;
       }
@@ -369,7 +426,7 @@ export default function AccountModelsPage({
       setAuthAuthorization(null);
       await loadModels(true);
     } catch (error) {
-      if (flow === authFlowToken.current) setActionError(String(error));
+      if (flow === authFlowToken.current) setAuthError(String(error));
     } finally {
       if (flow === authFlowToken.current) setAuthBusy(null);
     }
@@ -379,7 +436,7 @@ export default function AccountModelsPage({
     if (!loginProvider || !loginMethod) return;
     const flow = authFlowToken.current;
     setAuthBusy(loginProvider);
-    setActionError(null);
+    setAuthError(null);
     try {
       if (!(authAuthorization?.method === "auto" && !authCode.trim())) {
         await api.providerOAuthCallback(
@@ -388,31 +445,17 @@ export default function AccountModelsPage({
           authCode.trim() || undefined,
         );
       }
+      await loadAccountData();
+      await loadModels(true);
       setAuthBusy(null);
       authFlowToken.current += 1;
       pendingAuthProvider.current = null;
       setAuthDialog(null);
       setAuthAuthorization(null);
-      await refreshAuth();
-      await loadModels(true);
     } catch (error) {
-      if (flow === authFlowToken.current) setActionError(String(error));
+      if (flow === authFlowToken.current) setAuthError(String(error));
     } finally {
       if (flow === authFlowToken.current) setAuthBusy(null);
-    }
-  };
-
-  const logout = async (providerID: string) => {
-    if (!window.confirm(`退出 ${providerID} 的登录？`)) return;
-    setAuthBusy(providerID);
-    setActionError(null);
-    try {
-      await api.removeProviderAuth(providerID);
-      await refreshAuth();
-    } catch (error) {
-      setActionError(String(error));
-    } finally {
-      setAuthBusy(null);
     }
   };
 
@@ -423,6 +466,8 @@ export default function AccountModelsPage({
     try {
       const next = await api.acceptProductAgreement(agreement);
       setAgreement(next);
+      setAgreementError(null);
+      setLastUpdated(Date.now());
       if (next.upload?.state === PRODUCT_AGREEMENT_REVIEW_REQUIRED) {
         setActionError("协议同意已保存，但服务端仍在等待同步。请稍后刷新账号状态。");
       } else {
@@ -442,6 +487,8 @@ export default function AccountModelsPage({
     setActionError(null);
     try {
       setAgreement(await api.retryAgreementUpload());
+      setAgreementError(null);
+      setLastUpdated(Date.now());
     } catch (error) {
       console.error("同步产品协议同意状态失败", error);
       setActionError("协议状态同步失败，请检查网络后重试。");
@@ -456,6 +503,7 @@ export default function AccountModelsPage({
     const firstModel = Object.entries(models)[0];
     const model = asRecord(firstModel?.[1]);
     const limit = asRecord(model.limit);
+    setProviderError(null);
     setProviderEditing(providerID ?? null);
     setProviderDraft({
       id: providerID ?? "",
@@ -473,11 +521,11 @@ export default function AccountModelsPage({
     if (!providerDraft) return;
     const id = providerDraft.id.trim();
     if (!id) {
-      setActionError("Provider ID 不能为空");
+      setProviderError("Provider ID 不能为空");
       return;
     }
     setProviderSaving(true);
-    setActionError(null);
+    setProviderError(null);
     try {
       const providers = asRecord(editor.value.provider);
       const existing = asRecord(providers[id]);
@@ -525,41 +573,61 @@ export default function AccountModelsPage({
         await onRefreshConfig();
       }
     } catch (error) {
-      setActionError(String(error));
+      setProviderError(String(error));
     } finally {
       setProviderSaving(false);
     }
   };
 
-  const deleteProvider = async (providerID: string) => {
-    if (!window.confirm(`删除 Provider ${providerID} 及其配置？`)) return;
+  const requestLogout = (providerID: string) => {
+    setConfirmState({ kind: "logout", providerID });
+  };
+
+  const requestDeleteProvider = (providerID: string) => {
+    setConfirmState({ kind: "delete-provider", providerID });
+  };
+
+  const requestDeleteModel = (providerID: string, modelID: string) => {
+    setConfirmState({ kind: "delete-model", providerID, modelID });
+  };
+
+  const runConfirm = async () => {
+    if (!confirmState) return;
+    setConfirmBusy(true);
     setActionError(null);
     try {
-      await api.deleteProvider(providerID, directory ?? undefined);
-      await onRefreshConfig();
-      await refreshAuth();
+      if (confirmState.kind === "logout") {
+        setAuthBusy(confirmState.providerID);
+        await api.removeProviderAuth(confirmState.providerID);
+        await loadAccountData();
+      } else if (confirmState.kind === "delete-provider") {
+        await api.deleteProvider(confirmState.providerID, directory ?? undefined);
+        await onRefreshConfig();
+        await loadAccountData();
+      } else {
+        await api.deleteProviderModel(
+          confirmState.providerID,
+          confirmState.modelID,
+          directory ?? undefined,
+        );
+        await onRefreshConfig();
+      }
+      setLastUpdated(Date.now());
+      setConfirmState(null);
     } catch (error) {
-      setActionError(String(error));
+      const message = `${confirmActionLabel(confirmState)}失败：${String(error)}`;
+      setActionError(message);
+      useApp.getState().showNotice(message, 4000);
+      setConfirmState(null);
+    } finally {
+      setAuthBusy(null);
+      setConfirmBusy(false);
     }
   };
 
-  const deleteModel = async (providerID: string, modelID: string) => {
-    if (!window.confirm(`删除模型 ${providerID}/${modelID}？`)) return;
-    setActionError(null);
-    try {
-      await api.deleteProviderModel(providerID, modelID, directory ?? undefined);
-      await onRefreshConfig();
-    } catch (error) {
-      setActionError(String(error));
-    }
-  };
-
-  const quotaRows = (Object.entries(quota ?? {}) as Array<[string, QuotaWindow]>).filter(
-    ([, window]) => window?.enabled,
-  );
-  const tokens = totalTokens(usage);
-  const signedIn = auth.some((entry) => entry.providerID === "deveco");
-  const realName = auth.find((entry) => entry.providerID === "deveco")?.isRealName;
+  const quotaRows = toQuotaRows(quota);
+  const devecoAuth = auth.find((entry) => entry.providerID === "deveco");
+  const signedIn = Boolean(devecoAuth);
   const verification = config?.uiVerificationModel
     ? `${config.uiVerificationModel}（显式配置）`
     : signedIn
@@ -570,53 +638,30 @@ export default function AccountModelsPage({
     () => new Map((providers?.providers ?? []).map((provider) => [provider.id, provider.name])),
     [providers],
   );
-  const modelGroups = useMemo(() => {
-    const grouped = new Map<string, ModelInfo[]>();
-    for (const model of models) {
-      const group = grouped.get(model.providerID) ?? [];
-      group.push(model);
-      grouped.set(model.providerID, group);
-    }
-    return [...grouped.entries()]
-      .map(([providerID, items]) => ({
-        providerID,
-        name: providerNames.get(providerID) ?? providerLabel(providerID),
-        items: items.sort((a, b) =>
-          (a.name ?? a.id).localeCompare(b.name ?? b.id, "zh-CN"),
-        ),
-      }))
-      .sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
-  }, [models, providerNames]);
-  const visibleModelCount = models.filter(
-    (model) => !hiddenModelKeys.has(modelKey(model.providerID, model.id)),
-  ).length;
-  const providerRows = useMemo(() => {
-    const configured = asRecord(editor.value.provider);
-    const rows = new Map<
-      string,
-      { id: string; name: string; modelCount: number; source?: string; configured: boolean }
-    >();
-    for (const provider of providers?.providers ?? []) {
-      rows.set(provider.id, {
-        id: provider.id,
-        name: provider.name,
-        modelCount: provider.modelCount,
-        source: provider.source,
-        configured: Boolean(configured[provider.id]),
-      });
-    }
-    for (const [id, raw] of Object.entries(configured)) {
-      const provider = asRecord(raw);
-      rows.set(id, {
-        id,
-        name: asString(provider.name) || id,
-        modelCount: Object.keys(asRecord(provider.models)).length,
-        source: "config",
-        configured: true,
-      });
-    }
-    return [...rows.values()].sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
-  }, [editor.value.provider, providers]);
+  const modelGroups = useMemo(
+    () => buildModelGroups(models, providerNames),
+    [models, providerNames],
+  );
+  const configuredProviders = useMemo(
+    () => asRecord(editor.value.provider),
+    [editor.value.provider],
+  );
+  const providerRows = useMemo(
+    () => mergeProviderRows(providers?.providers ?? [], configuredProviders),
+    [configuredProviders, providers],
+  );
+  const authByProvider = useMemo(
+    () => new Map(auth.map((entry) => [entry.providerID, entry])),
+    [auth],
+  );
+  const visibleModels = useMemo(
+    () =>
+      models.filter(
+        (model) => !hiddenModelKeys.has(modelKey(model.providerID, model.id)),
+      ),
+    [hiddenModelKeys, models],
+  );
+  const visibleModelCount = visibleModels.length;
 
   const agreementNeedsAcceptance = productAgreementNeedsAcceptance(agreement);
   const agreementReviewRequired =
@@ -625,158 +670,57 @@ export default function AccountModelsPage({
 
   return (
     <>
-      <SettingsSection
-        title="账号"
-        hint="登录状态来自 deveco auth；桌面端只保存 OAuth/API Key，不展示凭据。"
-      >
-        {agreement && (
-          <div className="settings-entity">
-            <div className="settings-entity-main">
-              <div className="settings-entity-title">
-                <span>产品协议</span>
-                <Tag tone={agreementReviewRequired || !agreement.accepted ? "warn" : "ok"}>
-                  {agreementReviewRequired
-                    ? "需重新同意"
-                    : agreement.accepted
-                      ? "已接受"
-                      : "未接受"}
-                </Tag>
-                <Tag tone="muted">版本 {agreement.version}</Tag>
-              </div>
-              <div className="settings-entity-meta">
-                {agreementNeedsAcceptance
-                  ? "DevEco Code 的服务协议已更新。请阅读并同意后，再继续发送请求。"
-                  : agreementUploadLabel ?? "接受后才能使用内置模型与云端能力"}
-              </div>
-            </div>
-            <div className="settings-entity-actions">
-              <button className="ghost-btn" onClick={() => void api.openUrl(agreement.termsUrl)}>
-                条款
-              </button>
-              <button className="ghost-btn" onClick={() => void api.openUrl(agreement.privacyUrl)}>
-                隐私
-              </button>
-              {agreementNeedsAcceptance && (
-                <button
-                  className="ghost-btn"
-                  disabled={agreementBusy}
-                  onClick={() => void acceptAgreement()}
-                >
-                  {agreementBusy
-                    ? "正在保存…"
-                    : agreementReviewRequired
-                      ? "重新阅读并同意"
-                      : "接受协议"}
-                </button>
-              )}
-              {agreement.accepted &&
-                !agreementNeedsAcceptance &&
-                agreement.upload?.state !== "uploaded" && (
-                <button
-                  className="ghost-btn"
-                  disabled={agreementBusy}
-                  onClick={() => void retryAgreementUpload()}
-                >
-                  {agreementBusy ? "正在同步…" : "重试同步"}
-                </button>
-              )}
-            </div>
-          </div>
-        )}
-        {actionError && <div className="settings-inline-error">{actionError}</div>}
-        {state === "loading" ? (
-          <EmptyState>正在读取账号信息…</EmptyState>
-        ) : state === "error" ? (
-          <EmptyState>无法连接 CLI，账号与模型信息暂不可用。</EmptyState>
-        ) : auth.length === 0 ? (
-          <EmptyState>当前未登录。免费模型通道需要完成华为账号登录。</EmptyState>
-        ) : (
-          auth.map((entry) => (
-            <div className="settings-entity" key={entry.providerID}>
-              <div className="settings-entity-main">
-                <div className="settings-entity-title">
-                  <span>{providerLabel(entry.providerID)}</span>
-                  <Tag tone={entry.type === "oauth" ? "ok" : "muted"}>
-                    {entry.type === "oauth" ? "OAuth" : entry.type}
-                  </Tag>
-                  {entry.isRealName && <Tag tone="ok">已实名</Tag>}
-                </div>
-                <div className="settings-entity-meta">
-                  {entry.providerID}
-                  {entry.removable ? " · 可在此处退出登录" : " · 由环境管理"}
-                </div>
-              </div>
-              {entry.removable && (
-                <div className="settings-entity-actions">
-                  <button
-                    className="ghost-btn"
-                    disabled={authBusy === entry.providerID}
-                    onClick={() => void logout(entry.providerID)}
-                  >
-                    {authBusy === entry.providerID ? "处理中…" : "退出"}
-                  </button>
-                </div>
-              )}
-            </div>
-          ))
-        )}
-        <div className="settings-actions">
+      {actionError && (
+        <div className="settings-banner error" role="alert">
+          <span>{actionError}</span>
           <button
-            className="ghost-btn"
-            onClick={() => beginAuth("deveco")}
-            disabled={!authMethods.deveco?.length}
+            className="settings-banner-close"
+            aria-label="关闭错误提示"
+            onClick={() => setActionError(null)}
           >
-            登录华为账号
-          </button>
-          <button className="ghost-btn" onClick={() => void refreshAuth()}>
-            刷新账号
+            ×
           </button>
         </div>
-      </SettingsSection>
+      )}
 
-      <SettingsSection title="配额" hint="由 DevEco 网关返回的小时、周、月窗口。">
-        {quotaRows.length === 0 ? (
-          <EmptyState>当前账号没有返回可展示的配额窗口。</EmptyState>
-        ) : (
-          quotaRows.map(([name, window]) => {
-            const percent = quotaPercent(window);
-            const reset = resetLabel(window.nextResetTime);
-            const used =
-              window.used ??
-              (window.total !== undefined && window.remaining !== undefined
-                ? Math.max(0, window.total - window.remaining)
-                : undefined);
-            return (
-              <div className="settings-quota" key={name}>
-                <div className="settings-quota-head">
-                  <span>{quotaLabel(name)}</span>
-                  <span>
-                    {used !== undefined && window.total !== undefined
-                      ? `${formatNumber(used)} / ${formatNumber(window.total)} 已用`
-                      : "已启用"}
-                  </span>
-                </div>
-                {percent !== null && (
-                  <div className="settings-meter">
-                    <span style={{ width: `${percent}%` }} />
-                  </div>
-                )}
-                <div className="settings-quota-meta">
-                  {window.periodHours ? `${window.periodHours} 小时窗口` : "额度窗口"}
-                  {window.remaining !== undefined
-                    ? ` · 剩余 ${formatNumber(window.remaining)}`
-                    : ""}
-                  {reset ? ` · ${reset} 重置` : ""}
-                </div>
-              </div>
-            );
-          })
-        )}
-      </SettingsSection>
+      <AccountOverview
+        state={state}
+        devecoAuth={devecoAuth}
+        username={config?.username}
+        accountError={authLoadError}
+        lastUpdated={lastUpdated}
+        quota={quotaRows}
+        quotaError={quotaError}
+        agreement={agreement}
+        agreementError={agreementError}
+        agreementBusy={agreementBusy}
+        agreementNeedsAcceptance={agreementNeedsAcceptance}
+        agreementReviewRequired={agreementReviewRequired}
+        agreementUploadLabel={agreementUploadLabel}
+        authMethodsError={authMethodsError}
+        authBusy={authBusy}
+        refreshing={refreshing}
+        onRefresh={() => void refreshAll()}
+        onLogin={() => beginAuth("deveco")}
+        onLogout={() => devecoAuth && requestLogout(devecoAuth.providerID)}
+        onRetryAuthMethods={() => void refreshAll()}
+        onRetryQuota={() => void refreshAll()}
+        onRetryAgreement={() => void refreshAll()}
+        onAcceptAgreement={() => void acceptAgreement()}
+        onRetryAgreementUpload={() => void retryAgreementUpload()}
+      />
 
-      <SettingsSection
+      <CollapsibleSection
         title="模型"
         hint="默认值写入当前配置范围；项目配置会覆盖全局配置。"
+        defaultOpen
+        action={
+          editor.dirty ? (
+            <Tag tone="warn">未保存</Tag>
+          ) : (
+            <Tag tone="muted">保存后生效</Tag>
+          )
+        }
       >
         <SelectField
           label="默认模型"
@@ -784,7 +728,11 @@ export default function AccountModelsPage({
           value={asString(editor.value.model)}
           options={[
             { label: "继承 / 未设置", value: "" },
-            ...allModelOptions(models),
+            ...buildModelOptions(
+              models,
+              hiddenModelKeys,
+              asString(editor.value.model),
+            ),
           ]}
           onChange={(next) =>
             editor.applyChanges([
@@ -800,7 +748,11 @@ export default function AccountModelsPage({
           value={asString(editor.value.small_model)}
           options={[
             { label: "继承 / 未设置", value: "" },
-            ...allModelOptions(models),
+            ...buildModelOptions(
+              models,
+              hiddenModelKeys,
+              asString(editor.value.small_model),
+            ),
           ]}
           onChange={(next) =>
             editor.applyChanges([
@@ -818,7 +770,13 @@ export default function AccountModelsPage({
           )}
           options={[
             { label: "继承 / 未设置", value: "" },
-            ...allModelOptions(models),
+            ...buildModelOptions(
+              models,
+              hiddenModelKeys,
+              asString(
+                asRecord(asRecord(editor.value.agent).ui_verification).model,
+              ),
+            ),
           ]}
           onChange={(next) =>
             editor.applyChanges(
@@ -835,211 +793,98 @@ export default function AccountModelsPage({
           }
         />
         <Row label="有效值" value={verification} mono />
-      </SettingsSection>
+        <p className="settings-note">
+          这三项修改会进入当前配置草稿，点页脚“保存模型设置”后生效；模型可见性开关即时生效。
+        </p>
+      </CollapsibleSection>
 
-      <SettingsSection
-        title="模型管理"
-        hint="勾选后显示在输入框的模型菜单；取消勾选只影响本桌面端，不改 CLI 配置或当前会话。"
+      <CollapsibleSection
+        title="模型可见性"
+        hint="选择显示在模型菜单和设置下拉里的模型；只影响本桌面端。"
+        defaultOpen
         action={
           modelsError ? (
             <button className="ghost-btn" onClick={() => void loadModels(true)}>
               重试
             </button>
           ) : (
-            <Tag tone="muted">
-              {visibleModelCount} / {models.length} 已勾选
-            </Tag>
+            <button
+              className="ghost-btn"
+              disabled={models.length === 0}
+              onClick={() => setModelDialogOpen(true)}
+            >
+              管理模型
+            </button>
           )
         }
       >
-        {modelsError && <div className="settings-inline-error">{modelsError}</div>}
-        {modelsLoading && models.length === 0 ? (
+        {modelsError ? (
+          <div className="settings-inline-error">{modelsError}</div>
+        ) : modelsLoading && models.length === 0 ? (
           <EmptyState>正在读取可用模型…</EmptyState>
         ) : models.length === 0 ? (
-          modelsError ? null : <EmptyState>当前没有可用模型。</EmptyState>
+          <EmptyState>当前没有可用模型。</EmptyState>
         ) : (
-          modelGroups.map((group) => (
-            <div className="settings-model-group" key={group.providerID}>
-              <div className="settings-model-group-head">
-                <span>{group.name}</span>
-                <span>{group.items.length} 个模型</span>
-              </div>
-              {group.items.map((model) => {
-                const name = model.name ?? model.id;
-                const key = modelKey(model.providerID, model.id);
-                return (
-                  <Toggle
-                    key={key}
-                    label={name}
-                    hint={name === model.id ? model.providerID : model.id}
-                    checked={!hiddenModelKeys.has(key)}
-                    onChange={(visible) =>
-                      setModelVisible(
-                        { providerID: model.providerID, modelID: model.id },
-                        visible,
-                      )
-                    }
-                  />
-                );
-              })}
+          <div className="settings-model-summary">
+            <div className="settings-model-summary-head">
+              <span>
+                <strong>{visibleModelCount}</strong> / {models.length} 已启用
+              </span>
+              <Tag tone={visibleModelCount > 0 ? "muted" : "warn"}>
+                {visibleModelCount > 0 ? "即时生效" : "模型菜单为空"}
+              </Tag>
             </div>
-          ))
-        )}
-      </SettingsSection>
-
-      <SettingsSection
-        title="Provider"
-        hint="可在当前配置范围添加自定义 Provider；API Key 默认写入脱敏配置。"
-        action={
-          <div className="settings-actions">
-            <button className="ghost-btn" onClick={() => openProviderForm()}>
-              添加
-            </button>
-            <button className="ghost-btn" onClick={() => void refresh()} disabled={refreshing}>
-              {refreshing ? "刷新中…" : "刷新"}
-            </button>
+            <div className="settings-model-chips">
+              {visibleModels.slice(0, 5).map((model) => (
+                <span
+                  className="settings-model-chip"
+                  key={`${model.providerID}/${model.id}`}
+                  title={`${model.providerID}/${model.id}`}
+                >
+                  {model.name ?? model.id}
+                </span>
+              ))}
+              {visibleModels.length > 5 && (
+                <Tag tone="muted">+{visibleModels.length - 5}</Tag>
+              )}
+              {visibleModels.length === 0 && (
+                <span className="settings-model-empty">
+                  输入框模型菜单将为空。打开“管理模型”重新启用。
+                </span>
+              )}
+            </div>
           </div>
+        )}
+      </CollapsibleSection>
+
+      <ProviderSection
+        rows={providerRows}
+        configured={configuredProviders}
+        defaultModels={providers?.default ?? {}}
+        authByProvider={authByProvider}
+        authMethods={authMethods}
+        authMethodsError={authMethodsError}
+        authBusy={authBusy}
+        error={providersError}
+        onRetry={() => void refreshAll()}
+        onAdd={() => openProviderForm()}
+        onEdit={openProviderForm}
+        onLogin={beginAuth}
+        onLogout={requestLogout}
+        onDeleteProvider={requestDeleteProvider}
+        onDeleteModel={requestDeleteModel}
+        onApplyJson={(providerID, next) =>
+          editor.applyChanges([
+            { path: ["provider", providerID], op: "set", value: next },
+          ])
         }
-      >
-        {actionError && <div className="settings-inline-error">{actionError}</div>}
-        {providerRows.length === 0 ? (
-          <EmptyState>未读取到 Provider。请先选择工作区并确认 CLI 已登录。</EmptyState>
-        ) : (
-          providerRows.map((provider) => (
-            <div className="settings-entity" key={provider.id}>
-              <div className="settings-entity-main">
-                <div className="settings-entity-title">
-                  <span>{provider.name}</span>
-                  {providers?.default[provider.id] && (
-                    <Tag tone="muted">默认 {providers.default[provider.id]}</Tag>
-                  )}
-                  {provider.configured && <Tag tone="ok">配置</Tag>}
-                </div>
-                <div className="settings-entity-meta">
-                  {provider.id} · {provider.modelCount} 个模型
-                </div>
-              </div>
-              <div className="settings-entity-actions">
-                {provider.configured && (
-                  <>
-                    <button className="ghost-btn" onClick={() => openProviderForm(provider.id)}>
-                      编辑
-                    </button>
-                    <button
-                      className="ghost-btn danger-text"
-                      onClick={() => void deleteProvider(provider.id)}
-                    >
-                      删除
-                    </button>
-                  </>
-                )}
-                {authMethods[provider.id]?.length > 0 && (
-                  <button className="ghost-btn" onClick={() => beginAuth(provider.id)}>
-                    登录
-                  </button>
-                )}
-                <Tag tone={provider.source === "env" ? "warn" : "muted"}>
-                  {SOURCE_LABELS[provider.source ?? ""] ?? provider.source ?? "已连接"}
-                </Tag>
-              </div>
-            </div>
-          ))
-        )}
-        {Object.keys(authMethods).filter((id) => id !== "deveco").length > 0 && (
-          <div className="settings-note">
-            可登录的 Provider：{" "}
-            {Object.keys(authMethods)
-              .filter((id) => id !== "deveco")
-              .slice(0, 8)
-              .join("、")}
-            {Object.keys(authMethods).filter((id) => id !== "deveco").length > 8 ? " 等" : ""}
-          </div>
-        )}
-      </SettingsSection>
+      />
 
-      <SettingsSection
-        title="自定义模型"
-        hint="删除只影响当前配置中的 Provider 模型；内置模型保持只读。"
-      >
-        {providerRows.filter((provider) => provider.configured).length === 0 ? (
-          <EmptyState>当前作用域还没有自定义 Provider。</EmptyState>
-        ) : (
-          providerRows
-            .filter((provider) => provider.configured)
-            .map((provider) => {
-              const entry = asRecord(asRecord(editor.value.provider)[provider.id]);
-              const modelEntries = Object.entries(asRecord(entry.models));
-              return (
-                <div key={provider.id} className="settings-model-group">
-                  <div className="settings-model-group-head">
-                    <span>{provider.name}</span>
-                    <span>{modelEntries.length} 个模型</span>
-                  </div>
-                  {modelEntries.length === 0 ? (
-                    <EmptyState>还没有模型，编辑 Provider 时添加。</EmptyState>
-                  ) : (
-                    modelEntries.map(([modelID, raw]) => {
-                      const model = asRecord(raw);
-                      return (
-                        <div className="settings-entity" key={`${provider.id}-${modelID}`}>
-                          <div className="settings-entity-main">
-                            <div className="settings-entity-title">
-                              <span>{asString(model.name) || modelID}</span>
-                              <Tag tone="muted">配置</Tag>
-                            </div>
-                            <div className="settings-entity-meta">{modelID}</div>
-                          </div>
-                          <button
-                            className="ghost-btn danger-text"
-                            onClick={() => void deleteModel(provider.id, modelID)}
-                          >
-                            删除
-                          </button>
-                        </div>
-                      );
-                    })
-                  )}
-                  <JsonFieldEditor
-                    label="Provider 完整 JSON"
-                    hint="可编辑 api/env/whitelist/blacklist/options/models 等全部字段"
-                    value={entry}
-                    onApply={(next) =>
-                      editor.applyChanges([
-                        { path: ["provider", provider.id], op: "set", value: next },
-                      ])
-                    }
-                  />
-                </div>
-              );
-            })
-        )}
-      </SettingsSection>
-
-      <SettingsSection title="最近 30 天用量" hint="统计来自 CLI 本地消息数据。">
-        {!usage || usage.total.sessions === 0 ? (
-          <EmptyState>当前工作区还没有可统计的模型调用。</EmptyState>
-        ) : (
-          <>
-            <Row label="会话 / 消息" value={`${usage.total.sessions} / ${usage.total.messages}`} />
-            <Row label="Token" value={formatTokens(tokens)} />
-            <Row label="成本" value={formatCost(usage.total.cost)} />
-            {usage.models.slice(0, 5).map((model) => (
-              <Row
-                key={`${model.providerID}/${model.modelID}`}
-                label={model.modelID}
-                value={`${model.messages} 次 · ${formatTokens(
-                  model.tokens.input +
-                    model.tokens.output +
-                    model.tokens.reasoning +
-                    model.tokens.cache.read +
-                    model.tokens.cache.write,
-                )} token`}
-                mono
-              />
-            ))}
-          </>
-        )}
-      </SettingsSection>
+      <UsageSection
+        usage={usage}
+        error={usageError}
+        onRetry={() => void refreshAll()}
+      />
 
       {loginProvider && (
         <FormModal
@@ -1059,6 +904,7 @@ export default function AccountModelsPage({
             setAuthDialog(null);
             setAuthAuthorization(null);
             setAuthCode("");
+            setAuthError(null);
           }}
           onSave={() =>
             authAuthorization
@@ -1075,7 +921,7 @@ export default function AccountModelsPage({
                 : "完成登录"
               : "继续"
           }
-          error={actionError}
+          error={authError}
         >
           {!authAuthorization ? (
             <>
@@ -1184,11 +1030,12 @@ export default function AccountModelsPage({
           onClose={() => {
             setProviderDraft(null);
             setProviderEditing(null);
+            setProviderError(null);
           }}
           onSave={() => void saveProvider()}
           saving={providerSaving}
           saveLabel={providerEditing ? "保存并应用" : "添加并应用"}
-          error={actionError}
+          error={providerError}
         >
           <TextField
             label="Provider ID"
@@ -1241,21 +1088,72 @@ export default function AccountModelsPage({
           />
         </FormModal>
       )}
+
+      {modelDialogOpen && (
+        <ModelVisibilityDialog
+          groups={modelGroups}
+          hiddenKeys={hiddenModelKeys}
+          onToggle={(model, visible) =>
+            setModelVisible(
+              { providerID: model.providerID, modelID: model.id },
+              visible,
+            )
+          }
+          onBulk={(items, visible) => {
+            for (const model of items) {
+              setModelVisible(
+                { providerID: model.providerID, modelID: model.id },
+                visible,
+              );
+            }
+          }}
+          onClose={() => setModelDialogOpen(false)}
+        />
+      )}
+
+      {confirmState && (
+        <ConfirmDialog
+          title={confirmTitle(confirmState)}
+          message={confirmMessage(confirmState)}
+          detail={confirmDetail(confirmState)}
+          confirmLabel={confirmActionLabel(confirmState)}
+          busy={confirmBusy}
+          onConfirm={() => void runConfirm()}
+          onCancel={() => {
+            if (!confirmBusy) setConfirmState(null);
+          }}
+        />
+      )}
     </>
   );
 }
+function confirmTitle(state: ConfirmState): string {
+  if (state.kind === "logout") return "退出登录";
+  if (state.kind === "delete-provider") return "删除 Provider";
+  return "删除模型";
+}
 
-function allModelOptions(models: ModelInfo[]): Array<{ label: string; value: string }> {
-  const seen = new Set<string>();
-  return models
-    .map((model) => ({
-      label: `${model.name ?? model.id} · ${model.providerID}`,
-      value: `${model.providerID}/${model.id}`,
-    }))
-    .filter((option) => {
-      if (seen.has(option.value)) return false;
-      seen.add(option.value);
-      return true;
-    })
-    .sort((a, b) => a.label.localeCompare(b.label, "zh-CN"));
+function confirmActionLabel(state: ConfirmState): string {
+  if (state.kind === "logout") return "退出";
+  return "删除";
+}
+
+function confirmMessage(state: ConfirmState): string {
+  if (state.kind === "logout") {
+    return `退出 ${providerLabel(state.providerID)} 的登录？`;
+  }
+  if (state.kind === "delete-provider") {
+    return `删除 Provider ${state.providerID} 及其配置？`;
+  }
+  return `删除模型 ${state.providerID}/${state.modelID}？`;
+}
+
+function confirmDetail(state: ConfirmState): string {
+  if (state.kind === "logout") {
+    return "退出后需要重新登录才能继续使用该 Provider。";
+  }
+  if (state.kind === "delete-provider") {
+    return "会从当前配置范围移除该 Provider 和它下面的模型，并保存配置。";
+  }
+  return "只删除当前配置中的这个模型，不会影响其他 Provider。";
 }
