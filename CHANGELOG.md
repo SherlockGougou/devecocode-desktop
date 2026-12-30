@@ -3,6 +3,20 @@
 版本说明按发布标签维护在 [`docs/releases/`](docs/releases/README.md)。Release workflow
 会读取对应版本的 Markdown 文件，生成 GitHub Release 正文。
 
+## 0.3.2 - 2026-12-30
+
+- Offline 版内置的 `@deveco/deveco-code` 从 `0.2.6` 更新到 `0.3.1`，arm64 与 x64
+  平台包同步更新；`@deveco/deveco-cli` 与 `@deveco/deveco-cli-common` 继续固定为
+  `1.3.12`。
+- 侧栏工作区卡片改为双行结构，名称区不再被会话数量和操作按钮挤压；第一行显示文件夹
+  图标与名称，第二行显示待处理标记与会话数量。
+- 工作区卡片 hover 时只在右侧展开箭头左边显示简单加号；删除入口保留在右键菜单
+  「从侧栏移除…」；顶部工作区栏的新会话按钮也统一为加号。
+- 同步更新 Cargo 依赖（`cookie 0.18.3` 及 minor/patch 依赖组）；前端测试 59 项、
+  Rust 测试 120 项和真实 CLI 自检 23 项通过。
+
+完整说明：[v0.3.2](docs/releases/v0.3.2.md)
+
 ## 0.3.1 - 2026-12-01
 
 - 修复后台会话持续输出时重新显示窗口可能长时间无响应的问题：SSE 界面增量改为批量转发，

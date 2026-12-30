@@ -620,7 +620,9 @@ export default function Sidebar() {
     return (
       <div className="ws" key={dir}>
         <div
-          className={`ws-row ${dragClass} ${isCurrent ? "current" : ""} ${isOpen ? "open" : ""}`}
+          className={`ws-row ${dragClass} ${isCurrent ? "current" : ""} ${
+            isOpen ? "open" : ""
+          } ${removing === dir ? "confirming" : ""}`}
           data-workspace={dir}
           onMouseDown={(event) => beginDrag(event, dir)}
           onContextMenu={(event) => workspaceMenu(event, dir, true)}
@@ -641,14 +643,21 @@ export default function Sidebar() {
             <span className="ws-icon">
               <Icon name="folder" size={19} strokeWidth={1.9} />
             </span>
-            <span className="ws-name">{basename(dir)}</span>
-            {waitingCount > 0 && (
-              <span className="ws-badge" title={`${waitingCount} 个会话等待处理`}>
-                {waitingCount}
+            <span className="ws-body">
+              <span className="ws-name">{basename(dir)}</span>
+              <span className="ws-meta">
+                {waitingCount > 0 && (
+                  <span
+                    className="ws-badge"
+                    title={`${waitingCount} 个会话等待处理`}
+                  >
+                    {waitingCount} 待处理
+                  </span>
+                )}
+                <span className="ws-count" title={`${activeCount} 个会话`}>
+                  {activeCount} 个会话
+                </span>
               </span>
-            )}
-            <span className="ws-count" title={`${activeCount} 个会话`}>
-              {activeCount}
             </span>
             <span className="ws-chevron" aria-hidden>
               <Icon name={isOpen ? "chevron-down" : "chevron-right"} size={14} />
@@ -679,15 +688,7 @@ export default function Sidebar() {
                 title={`在 ${basename(dir)} 中新建会话`}
                 aria-label={`在 ${basename(dir)} 中新建会话`}
               >
-                <Icon name="compose" size={16} />
-              </button>
-              <button
-                className="ws-remove"
-                onClick={() => setRemoving(dir)}
-                title={`从侧栏移除 ${basename(dir)}（不删除文件夹）`}
-                aria-label={`从侧栏移除 ${basename(dir)}`}
-              >
-                <Icon name="trash" size={15} />
+                <Icon name="plus" size={16} />
               </button>
             </span>
           )}
@@ -829,7 +830,7 @@ export default function Sidebar() {
             title="新会话"
             aria-label="新会话"
           >
-            <Icon name="compose" size={17} />
+            <Icon name="plus" size={17} />
           </button>
         </div>
       </div>
@@ -868,14 +869,19 @@ export default function Sidebar() {
           ? Object.entries(orderedSearchResults).map(([dir, list]) => (
               <div className="ws" key={`search-${dir}`}>
                 <div
-                  className="ws-row static"
+                  className={`ws-row static ${removing === dir ? "confirming" : ""}`}
                   onContextMenu={(event) => workspaceMenu(event, dir, false)}
                 >
                   <div className="ws-main" title={dir}>
                     <span className="ws-icon">
                       <Icon name="folder" size={19} strokeWidth={1.9} />
                     </span>
-                    <span className="ws-name">{basename(dir)}</span>
+                    <span className="ws-body">
+                      <span className="ws-name">{basename(dir)}</span>
+                      <span className="ws-meta">
+                        <span className="ws-count">{list.length} 个会话</span>
+                      </span>
+                    </span>
                   </div>
                   {removing === dir ? (
                     <span className="ws-confirm">
@@ -905,15 +911,7 @@ export default function Sidebar() {
                         title={`在 ${basename(dir)} 中新建会话`}
                         aria-label={`在 ${basename(dir)} 中新建会话`}
                       >
-                        <Icon name="compose" size={16} />
-                      </button>
-                      <button
-                        className="ws-remove"
-                        onClick={() => setRemoving(dir)}
-                        title={`从侧栏移除 ${basename(dir)}（不删除文件夹）`}
-                        aria-label={`从侧栏移除 ${basename(dir)}`}
-                      >
-                        <Icon name="trash" size={15} />
+                        <Icon name="plus" size={16} />
                       </button>
                     </span>
                   )}

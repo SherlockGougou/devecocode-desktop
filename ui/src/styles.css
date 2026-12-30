@@ -758,6 +758,7 @@ details[open] > summary .caret {
 .ws-action {
   width: 28px;
   height: 26px;
+  padding: 0;
   border-radius: 7px;
   display: grid;
   place-items: center;
@@ -815,7 +816,7 @@ details[open] > summary .caret {
   min-height: 0;
   overflow-y: auto;
   padding: 0 0 6px;
-  gap: 2px;
+  gap: 3px;
   display: flex;
   flex-direction: column;
 }
@@ -825,10 +826,10 @@ details[open] > summary .caret {
 .ws-row {
   position: relative;
   width: 100%;
-  height: 34px;
+  min-height: 54px;
   display: flex;
   align-items: center;
-  border-radius: 8px;
+  border-radius: 10px;
   color: var(--text);
   text-align: left;
   transition: background 0.12s ease;
@@ -849,23 +850,25 @@ details[open] > summary .caret {
   display: grid;
   place-items: center;
   color: var(--folder-icon);
-  transition: color 0.12s ease, transform 0.12s ease;
+  transition: color 0.12s ease;
 }
 .ws-row.current .ws-icon {
   color: var(--folder-accent);
-  transform: translateY(-1px);
 }
 .ws-row:hover .ws-icon {
-  transform: translateY(-1px);
+  color: var(--text-dim);
+}
+.ws-row.current:hover .ws-icon {
+  color: var(--folder-accent);
 }
 .ws-main {
   flex: 1;
   min-width: 0;
-  align-self: stretch;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 0 88px 0 9px;
+  gap: 9px;
+  min-height: 54px;
+  padding: 6px 8px 6px 9px;
   border-radius: inherit;
   text-align: left;
 }
@@ -877,57 +880,73 @@ details[open] > summary .caret {
   outline: 1px solid var(--link);
   outline-offset: -2px;
 }
-.ws-name {
+.ws-body {
   flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-right: 24px;
+}
+.ws-name {
+  display: block;
+  width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 13px;
+  line-height: 18px;
   font-weight: 500;
   letter-spacing: 0;
 }
-.ws-count,
-.ws-badge {
-  flex: none;
-  max-width: 28px;
-  height: 18px;
-  display: grid;
-  place-items: center;
-  border-radius: 9px;
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
-  line-height: 1;
+.ws-meta {
+  min-width: 0;
+  min-height: 16px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  overflow: hidden;
+  white-space: nowrap;
 }
 .ws-count {
-  min-width: 18px;
-  padding: 0 5px;
-  color: var(--text-dim);
-  background: color-mix(in srgb, var(--bg) 20%, transparent);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10.5px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
 }
 .ws-badge {
-  min-width: 18px;
+  flex: none;
+  height: 16px;
+  display: grid;
+  place-items: center;
   padding: 0 5px;
+  border-radius: 8px;
+  font-size: 10px;
+  line-height: 1;
   color: var(--folder-accent);
   background: var(--folder-accent-soft);
 }
 .ws-chevron {
-  position: absolute;
-  right: 8px;
+  flex: none;
+  width: 16px;
+  height: 16px;
   display: grid;
   place-items: center;
   color: var(--muted);
-  transition: opacity 0.12s ease;
+  transition: opacity 0.12s ease, color 0.12s ease;
 }
-.ws-row:hover .ws-chevron,
-.ws-row .ws-main:focus-visible ~ .ws-chevron {
+.ws-row.confirming .ws-chevron {
   opacity: 0;
 }
-/* 工作区行右侧的新建 / 移除动作只在悬停或键盘聚焦时出现，避免日常列表过密 */
+/* 新建按钮只在悬停或键盘聚焦时出现，放在右侧展开箭头左边 */
 .ws-buttons {
   position: absolute;
   top: 50%;
-  right: 8px;
+  right: 30px;
   display: flex;
   gap: 2px;
   opacity: 0;
@@ -935,10 +954,10 @@ details[open] > summary .caret {
   transform: translateY(-50%);
   transition: opacity 0.12s ease;
 }
-.ws-new,
-.ws-remove {
-  width: 26px;
-  height: 26px;
+.ws-new {
+  width: 24px;
+  height: 24px;
+  padding: 0;
   display: grid;
   place-items: center;
   border-radius: 7px;
@@ -951,18 +970,14 @@ details[open] > summary .caret {
   opacity: 1;
   pointer-events: auto;
 }
-.ws-new:hover,
-.ws-remove:hover {
+.ws-new:hover {
   background: var(--row-active);
   color: var(--text);
 }
-.ws-remove:hover {
-  color: var(--danger);
-}
 .ws-confirm {
   position: absolute;
-  top: 50%;
   right: 8px;
+  bottom: 4px;
   height: 26px;
   display: flex;
   align-items: center;
@@ -972,7 +987,9 @@ details[open] > summary .caret {
   background: var(--panel-2);
   box-shadow: 0 0 0 1px var(--border-soft);
   white-space: nowrap;
-  transform: translateY(-50%);
+}
+.ws-row.confirming .ws-meta {
+  visibility: hidden;
 }
 .ws-confirm > span:first-child {
   font-size: 10.5px;

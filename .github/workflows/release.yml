@@ -132,7 +132,7 @@ jobs:
     env:
       TARGET: ${{ matrix.target }}
       CLI_PLATFORM: ${{ matrix.target == 'aarch64-apple-darwin' && 'darwin-arm64' || 'darwin-x64' }}
-      CLI_VERSION: 0.2.6
+      CLI_VERSION: 0.3.1
       CLI_COMMON_VERSION: 1.3.12
 
     steps:
